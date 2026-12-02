@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/build", "crates/pdf", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+tokio = "1"
+
+# In debug iced/cosmic-text (rendering del testo) e' molto lento: ottimizziamo solo le dipendenze.
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,10 @@
+[package]
+name = "telchar-pdf"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+telchar-core = { path = "../core" }
+tokio = { workspace = true, features = ["fs", "rt"] }
+# Il motore PDF (pdfium.dll) viene caricato dinamicamente a runtime.
+pdfium-render = "0.8"

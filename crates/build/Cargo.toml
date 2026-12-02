@@ -1,0 +1,11 @@
+[package]
+name = "telchar-build"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+telchar-core = { path = "../core" }
+tokio = { workspace = true, features = ["process", "fs", "time", "sync", "macros", "rt-multi-thread"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
