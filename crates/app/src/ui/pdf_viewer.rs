@@ -1,17 +1,126 @@
-use crate::app::{Message, Telchar};
+use crate::app::{id_scroll_pdf, Message, PdfEventMsg, Telchar};
 use crate::command::Command;
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    button, column, container, horizontal_space, image, row, scrollable, text,
+    button, column, container, horizontal_space, image, mouse_area, row, scrollable, text, Column,
+    Space, Stack,
 };
-use iced::{Alignment, Element, Fill};
+use iced::{Alignment, Background, Color, Element, Fill, Length, Padding};
+use telchar_pdf::units::{
+    pt_to_px, PageLayout, DPI_BASE, MARGINE_PX, SPAZIO_PAGINE_PX,
+};
+
+/// Pagine adiacenti a quelle visibili mostrate (e richieste al worker).
+const BUFFER_PAGINE: usize = 1;
 
 fn barra() -> Scrollbar {
     Scrollbar::new().width(4.0).scroller_width(4.0)
 }
 
+pub fn etichetta_zoom(zoom_milli: u32) -> String {
+    format!("{}%", zoom_milli / 10)
+}
+
+fn vista_pagina<'a>(
+    app: &'a Telchar,
+    pagina: usize,
+    larghezza: f32,
+    altezza: f32,
+) -> Element<'a, Message> {
+    let base: Element<'a, Message> = match app.pagine_pdf.get(&pagina) {
+        Some((_, handle)) => image(handle.clone())
+            .width(Length::Fixed(larghezza))
+            .height(Length::Fixed(altezza))
+            .into(),
+        None => container(text(format!("Pagina {}", pagina + 1)).size(12))
+            .width(Length::Fixed(larghezza))
+            .height(Length::Fixed(altezza))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .style(container::bordered_box)
+            .into(),
+    };
+
+    match &app.overlay {
+        Some(overlay) if overlay.rect.page == pagina => {
+            let r = overlay.rect;
+            let x = pt_to_px(r.x_pt, app.zoom_milli, DPI_BASE);
+            let y = pt_to_px(r.y_pt, app.zoom_milli, DPI_BASE);
+            let w = pt_to_px(r.width_pt, app.zoom_milli, DPI_BASE).max(4.0);
+            let h = pt_to_px(r.height_pt, app.zoom_milli, DPI_BASE).max(4.0);
+
+            let riquadro = container(Space::new(Length::Fixed(w), Length::Fixed(h))).style(|_| {
+                container::Style {
+                    background: Some(Background::Color(Color {
+                        r: 1.0,
+                        g: 0.92,
+                        b: 0.0,
+                        a: 0.4,
+                    })),
+                    ..container::Style::default()
+                }
+            });
+            let strato = container(riquadro)
+                .padding(Padding {
+                    top: y,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: x,
+                })
+                .width(Length::Fixed(larghezza))
+                .height(Length::Fixed(altezza));
+
+            Stack::new()
+                .push(base)
+                .push(strato)
+                .width(Length::Fixed(larghezza))
+                .height(Length::Fixed(altezza))
+                .into()
+        }
+        _ => base,
+    }
+}
+
+/// Pila continua di tutte le pagine: solo quelle nell'intervallo visibile (+ buffer) hanno
+/// un widget vero, le altre sono spazi con le stesse dimensioni.
+fn contenuto<'a>(app: &'a Telchar, layout: &PageLayout) -> Element<'a, Message> {
+    let intervallo =
+        layout.buffered_range(app.pdf_scroll.y, app.pdf_scroll.altezza, BUFFER_PAGINE);
+
+    let mut pagine: Column<'a, Message> = Column::new()
+        .spacing(SPAZIO_PAGINE_PX)
+        .padding(MARGINE_PX)
+        .align_x(Alignment::Center);
+
+    for i in 0..layout.len() {
+        let (w, h) = layout.page_size_px(i).unwrap_or((0.0, 0.0));
+        if intervallo.contains(&i) {
+            pagine = pagine.push(vista_pagina(app, i, w, h));
+        } else {
+            pagine = pagine.push(Space::new(Length::Fixed(w), Length::Fixed(h)));
+        }
+    }
+
+    let area = mouse_area(pagine)
+        .on_move(|p| Message::Pdf(PdfEventMsg::Moved(p)))
+        .on_press(Message::Pdf(PdfEventMsg::Clicked));
+
+    scrollable(area)
+        .id(id_scroll_pdf())
+        .direction(Direction::Both {
+            vertical: barra(),
+            horizontal: barra(),
+        })
+        .on_scroll(|vp| Message::Pdf(PdfEventMsg::Scrolled(vp)))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
 pub fn view(app: &Telchar) -> Element<'_, Message> {
-    let ha_pdf = app.pagina_handle.is_some();
+    let layout = app.pdf_layout.as_ref();
+    let ha_pdf = layout.is_some_and(|l| !l.is_empty());
 
     let etichetta_pagina = if ha_pdf {
         format!("Pagina {} / {}", app.pagina_corrente + 1, app.total_pages)
@@ -33,7 +142,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         button("-")
             .padding([4, 10])
             .on_press_maybe(ha_pdf.then_some(Message::Command(Command::PdfZoomOut))),
-        text(format!("{:.0}%", app.zoom * 100.0)).size(13),
+        text(etichetta_zoom(app.zoom_milli)).size(13),
         button("+")
             .padding([4, 10])
             .on_press_maybe(ha_pdf.then_some(Message::Command(Command::PdfZoomIn))),
@@ -41,16 +150,9 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let corpo: Element<'_, Message> = match &app.pagina_handle {
-        Some(handle) => scrollable(image(handle.clone()))
-            .direction(Direction::Both {
-                vertical: barra(),
-                horizontal: barra(),
-            })
-            .width(Fill)
-            .height(Fill)
-            .into(),
-        None => text("Nessun PDF: compila il documento con F5.")
+    let corpo: Element<'_, Message> = match layout {
+        Some(l) if !l.is_empty() => contenuto(app, l),
+        _ => text("Nessun PDF: compila il documento con F5.")
             .size(13)
             .into(),
     };
@@ -67,4 +169,16 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .height(Fill)
         .style(container::bordered_box)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn etichetta_zoom_in_percentuale() {
+        assert_eq!(etichetta_zoom(1000), "100%");
+        assert_eq!(etichetta_zoom(1250), "125%");
+        assert_eq!(etichetta_zoom(500), "50%");
+    }
 }

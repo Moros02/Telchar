@@ -163,8 +163,9 @@ impl Telchar {
                     _ => None,
                 };
 
-                // Ricarica il PDF mantenendo pagina e zoom correnti.
-                let carica_pdf = self.carica_pdf(out.artifacts.pdf.clone());
+                // Nuova generazione: il PDF e' letto in RAM e inviato al worker; pagina,
+                // zoom e posizione di scorrimento correnti si mantengono.
+                let carica_pdf = self.carica_pdf(out.artifacts.clone());
                 self.ultimo_output = Some(out);
                 carica_pdf
             }

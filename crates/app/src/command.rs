@@ -53,6 +53,13 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
             },
             Command::Open,
         ),
+        (
+            Shortcut {
+                key: Key::Character("j".into()),
+                command: true,
+            },
+            Command::ForwardSearch,
+        ),
     ]
 }
 
@@ -61,4 +68,30 @@ pub fn da_tasto(key: &Key, modifiers: Modifiers) -> Option<Command> {
         .into_iter()
         .find(|(s, _)| s.key == *key && (!s.command || modifiers.command()))
         .map(|(_, c)| c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f5_compila_senza_modificatori() {
+        assert_eq!(
+            da_tasto(&Key::Named(Named::F5), Modifiers::default()),
+            Some(Command::Build)
+        );
+    }
+
+    #[test]
+    fn ctrl_j_e_forward_search() {
+        assert_eq!(
+            da_tasto(&Key::Character("j".into()), Modifiers::COMMAND),
+            Some(Command::ForwardSearch)
+        );
+    }
+
+    #[test]
+    fn j_senza_ctrl_non_e_un_comando() {
+        assert_eq!(da_tasto(&Key::Character("j".into()), Modifiers::default()), None);
+    }
 }

@@ -1,0 +1,8 @@
+[package]
+name = "telchar-synctex"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+telchar-core = { path = "../core" }
+tokio = { workspace = true, features = ["process", "time", "rt"] }

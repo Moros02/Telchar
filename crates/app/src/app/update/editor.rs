@@ -1,10 +1,20 @@
-use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
+use crate::app::{id_scroll_editor, EditorMessage, IoMessage, Message, Telchar};
+use crate::command::Command;
 use crate::editor::metriche;
 use iced::widget::scrollable;
 use iced::widget::text_editor::{self, Action, Motion};
 use iced::Task;
 use std::path::Path;
-use telchar_core::Diagnostic;
+use telchar_core::{Diagnostic, SourceLocation};
+
+/// `true` se i due percorsi indicano lo stesso file (uguali o con stessa forma canonica).
+fn stesso_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
 
 impl Telchar {
     pub(crate) fn update_editor(&mut self, messaggio: EditorMessage) -> Task<Message> {
@@ -59,6 +69,43 @@ impl Telchar {
         self.log_content = text_editor::Content::with_text(testo);
         // Gli errori stanno in fondo al log: portiamo la vista li'.
         self.log_content.perform(Action::Move(Motion::DocumentEnd));
+    }
+
+    /// Posizione del cursore come `SourceLocation` (riga 1-based, colonna 0-based in byte).
+    pub(crate) fn posizione_cursore(&self) -> Option<SourceLocation> {
+        let file = self.file_corrente.clone()?;
+        let (riga, colonna) = self.contenuto.cursor_position();
+        Some(SourceLocation {
+            file,
+            line: riga + 1,
+            column: Some(colonna),
+        })
+    }
+
+    /// Porta l'editor alla posizione sorgente indicata, aprendo prima il file se e' diverso
+    /// da quello attivo.
+    pub(crate) fn vai_a_sorgente(&mut self, posizione: SourceLocation) -> Task<Message> {
+        let e_aperto = self
+            .file_corrente
+            .as_deref()
+            .is_some_and(|corrente| stesso_file(corrente, &posizione.file));
+        if e_aperto {
+            return self.vai_a_riga(posizione.line);
+        }
+        if self.modificato {
+            self.stato = format!(
+                "Salva le modifiche prima di aprire {}",
+                posizione.file.display()
+            );
+            return Task::none();
+        }
+        let riga = posizione.line;
+        let path = posizione.file;
+        Task::perform(
+            async move { crate::io::leggi(&path).await.map(|testo| (path, testo)) },
+            |r| Message::Io(IoMessage::FileAperto(r)),
+        )
+        .chain(Task::done(Message::Command(Command::GoToLine(riga))))
     }
 
     pub(crate) fn vai_a_riga(&mut self, riga: usize) -> Task<Message> {
@@ -121,5 +168,35 @@ impl Telchar {
             ),
             None => Task::none(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stesso_file_per_percorsi_uguali() {
+        let p = std::env::temp_dir().join("telchar_inesistente.tex");
+        assert!(stesso_file(&p, &p));
+    }
+
+    #[test]
+    fn file_diversi_non_coincidono() {
+        let a = std::env::temp_dir().join("telchar_a_inesistente.tex");
+        let b = std::env::temp_dir().join("telchar_b_inesistente.tex");
+        assert!(!stesso_file(&a, &b));
+    }
+
+    #[test]
+    fn stesso_file_con_percorso_equivalente() {
+        let dir = std::env::temp_dir().join("telchar_stesso_file_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.tex");
+        std::fs::write(&file, b"").unwrap();
+        let alternativo = dir.join(".").join("a.tex");
+        assert!(stesso_file(&file, &alternativo));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

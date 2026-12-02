@@ -1,30 +1,20 @@
-//! Rendering delle pagine PDF con pdfium (libreria dinamica `pdfium.dll`).
-//!
-//! Il PDF viene letto per intero in RAM (`Arc<Vec<u8>>`): pdfium non tiene mai
-//! aperto il file su disco, quindi pdflatex puo' sovrascriverlo senza errori di
-//! condivisione su Windows. Il rendering gira in `spawn_blocking`.
+//! Rendering di una singola pagina con pdfium. Nessun I/O su file (invariante I1):
+//! il documento viene aperto da un buffer in memoria dal worker.
 
-use crate::units::LARGHEZZA_BASE_PX;
-use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
+use crate::units::{page_size_px, DPI_BASE};
+use crate::PageSize;
+use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// pdfium non e' pensato per istanze sovrapposte (init/destroy globali):
-/// serializziamo tutto il lavoro.
-static LOCK_PDFIUM: Mutex<()> = Mutex::new(());
-
+/// Pagina rasterizzata. I pixel sono condivisi (`Arc`): clonare e' economico.
 #[derive(Clone)]
 pub struct PdfPageData {
     pub width: u32,
     pub height: u32,
     /// Pixel RGBA, 4 byte per pixel.
-    pub pixels: Vec<u8>,
-    /// Indice della pagina renderizzata (0-based).
-    pub pagina: usize,
-    pub totale: usize,
-    /// Zoom richiesto, serve a scartare risultati superati.
-    pub zoom: f32,
+    pub pixels: Arc<[u8]>,
 }
 
 // Debug manuale: evita di stampare megabyte di pixel.
@@ -32,41 +22,19 @@ impl fmt::Debug for PdfPageData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PdfPageData")
             .field("size", &(self.width, self.height))
-            .field("pagina", &self.pagina)
-            .field("totale", &self.totale)
-            .field("zoom", &self.zoom)
+            .field("bytes", &self.pixels.len())
             .finish()
     }
 }
 
-/// Legge il PDF da disco e renderizza `pagina`. Restituisce anche i byte in RAM,
-/// riusati per i cambi di pagina/zoom senza toccare di nuovo il disco.
-pub async fn carica_e_renderizza(
-    path: PathBuf,
-    pagina: usize,
-    zoom: f32,
-) -> Result<(Arc<Vec<u8>>, PdfPageData), String> {
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|e| format!("Impossibile leggere {}: {e}", path.display()))?;
-    let bytes = Arc::new(bytes);
-    let dati = render_da_memoria(Arc::clone(&bytes), pagina, zoom).await?;
-    Ok((bytes, dati))
+/// Larghezza di rasterizzazione in pixel: identica a quella usata dal layout.
+pub fn larghezza_render_px(size: PageSize, zoom_milli: u32) -> i32 {
+    page_size_px(size, zoom_milli, DPI_BASE).0 as i32
 }
 
-pub async fn render_da_memoria(
-    bytes: Arc<Vec<u8>>,
-    pagina: usize,
-    zoom: f32,
-) -> Result<PdfPageData, String> {
-    tokio::task::spawn_blocking(move || render_sincrono(&bytes, pagina, zoom))
-        .await
-        .map_err(|e| format!("Thread di rendering interrotto: {e}"))?
-}
-
-/// Cerca pdfium.dll accanto all'eseguibile, poi nella cartella corrente
-/// (utile con `cargo run`), infine tra le librerie di sistema.
-fn collega_pdfium() -> Result<Pdfium, String> {
+/// Cerca pdfium accanto all'eseguibile (invariante I10), poi nella cartella corrente
+/// (utile con `cargo run`), infine tra le librerie di sistema. Va chiamata una sola volta.
+pub fn collega_pdfium() -> Result<Pdfium, String> {
     let mut cartelle: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -89,27 +57,47 @@ fn collega_pdfium() -> Result<Pdfium, String> {
         })
 }
 
-fn render_sincrono(bytes: &[u8], pagina: usize, zoom: f32) -> Result<PdfPageData, String> {
-    let _guard = LOCK_PDFIUM.lock().unwrap_or_else(|e| e.into_inner());
-
-    let pdfium = collega_pdfium()?;
-    let documento = pdfium
-        .load_pdf_from_byte_slice(bytes, None)
-        .map_err(|e| format!("PDF non valido: {e}"))?;
-
+/// Dimensioni in punti di ogni pagina.
+pub fn page_sizes(documento: &PdfDocument<'_>) -> Result<Vec<PageSize>, String> {
     let pagine = documento.pages();
     let totale = pagine.len() as usize;
     if totale == 0 {
         return Err("Il PDF non contiene pagine".into());
     }
+    (0..totale)
+        .map(|i| {
+            pagine
+                .get(i as u16)
+                .map(|p| PageSize {
+                    width_pt: p.width().value,
+                    height_pt: p.height().value,
+                })
+                .map_err(|e| format!("Pagina {} non leggibile: {e}", i + 1))
+        })
+        .collect()
+}
 
-    let indice = pagina.min(totale - 1);
+pub fn render_page(
+    documento: &PdfDocument<'_>,
+    page: usize,
+    zoom_milli: u32,
+) -> Result<PdfPageData, String> {
+    let pagine = documento.pages();
+    let totale = pagine.len() as usize;
+    if page >= totale {
+        return Err(format!(
+            "Pagina {} fuori intervallo ({totale} pagine)",
+            page + 1
+        ));
+    }
     let pagina_pdf = pagine
-        .get(indice as u16)
-        .map_err(|e| format!("Pagina {} non leggibile: {e}", indice + 1))?;
-
-    let larghezza = (LARGHEZZA_BASE_PX * zoom).round() as i32;
-    let config = PdfRenderConfig::new().set_target_width(larghezza);
+        .get(page as u16)
+        .map_err(|e| format!("Pagina {} non leggibile: {e}", page + 1))?;
+    let size = PageSize {
+        width_pt: pagina_pdf.width().value,
+        height_pt: pagina_pdf.height().value,
+    };
+    let config = PdfRenderConfig::new().set_target_width(larghezza_render_px(size, zoom_milli));
     let bitmap = pagina_pdf
         .render_with_config(&config)
         .map_err(|e| format!("Rendering fallito: {e}"))?;
@@ -117,9 +105,36 @@ fn render_sincrono(bytes: &[u8], pagina: usize, zoom: f32) -> Result<PdfPageData
     Ok(PdfPageData {
         width: bitmap.width() as u32,
         height: bitmap.height() as u32,
-        pixels: bitmap.as_rgba_bytes(),
-        pagina: indice,
-        totale,
-        zoom,
+        pixels: Arc::from(bitmap.as_rgba_bytes()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn larghezza_coerente_con_il_layout() {
+        let a4 = PageSize {
+            width_pt: 595.0,
+            height_pt: 842.0,
+        };
+        for &zoom in &[500_u32, 1000, 1250, 3000] {
+            let (w, _) = page_size_px(a4, zoom, DPI_BASE);
+            assert_eq!(larghezza_render_px(a4, zoom), w as i32);
+        }
+        assert_eq!(larghezza_render_px(a4, 1000), 793);
+    }
+
+    #[test]
+    fn debug_non_stampa_i_pixel() {
+        let d = PdfPageData {
+            width: 2,
+            height: 1,
+            pixels: Arc::from(vec![0_u8; 8]),
+        };
+        let s = format!("{d:?}");
+        assert!(s.contains("bytes"));
+        assert!(!s.contains("[0, 0"));
+    }
 }

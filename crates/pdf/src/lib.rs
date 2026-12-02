@@ -1,4 +1,3 @@
-//! Rendering PDF con pdfium. Nessuna dipendenza dalla GUI.
 //! Rendering PDF con pdfium su thread dedicato. Nessuna dipendenza dalla GUI.
 
 pub mod cache;

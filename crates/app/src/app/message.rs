@@ -1,10 +1,13 @@
 use crate::command::Command;
 use crate::io::IoError;
 use iced::widget::{scrollable, text_editor};
+use iced::Point;
 use std::path::PathBuf;
 use std::sync::Arc;
 use telchar_build::{BuildEvent, BuildId};
-use telchar_pdf::PdfPageData;
+use telchar_core::{BuildArtifacts, PdfLocation, SourceLocation};
+use telchar_pdf::PdfEvent;
+use telchar_synctex::SyncTexError;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -36,6 +39,17 @@ pub enum BuildEventMsg {
 
 #[derive(Debug, Clone)]
 pub enum PdfEventMsg {
-    Loaded(Result<(Arc<Vec<u8>>, PdfPageData), String>),
-    Rendered(Result<PdfPageData, String>),
+    /// PDF letto in RAM: (generation, artefatti della build che lo ha prodotto, byte).
+    FileLetto(Result<(u64, BuildArtifacts, Arc<[u8]>), String>),
+    /// Evento del worker pdfium.
+    Worker(PdfEvent),
+    /// Scorrimento del viewer continuo.
+    Scrolled(scrollable::Viewport),
+    /// Posizione del mouse nel contenuto dello scrollable (origine = angolo della pila di pagine).
+    Moved(Point),
+    Clicked,
+    ForwardResult(Result<Vec<PdfLocation>, SyncTexError>),
+    InverseResult(Result<SourceLocation, SyncTexError>),
+    /// Scadenza dell'overlay con il token con cui e' stato creato.
+    OverlayScaduto(u64),
 }
