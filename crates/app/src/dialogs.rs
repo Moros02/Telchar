@@ -11,6 +11,19 @@ pub async fn scegli_file_da_aprire() -> Option<PathBuf> {
         .map(|h| h.path().to_path_buf())
 }
 
+/// Dialogo per aprire un PDF già compilato. `cartella_iniziale` (cartella del file o del
+/// progetto corrente, se nota) è la cartella da cui parte la selezione.
+pub async fn scegli_pdf(cartella_iniziale: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialogo = rfd::AsyncFileDialog::new().add_filter("File PDF", &["pdf"]);
+    if let Some(cartella) = cartella_iniziale {
+        dialogo = dialogo.set_directory(cartella);
+    }
+    dialogo
+        .pick_file()
+        .await
+        .map(|h| h.path().to_path_buf())
+}
+
 pub async fn scegli_file_da_salvare() -> Option<PathBuf> {
     let path = rfd::AsyncFileDialog::new()
         .add_filter("File LaTeX", &["tex"])

@@ -3,7 +3,28 @@ use crate::dialogs;
 use crate::io::{leggi, scrivi, IoError};
 use iced::widget::{scrollable, text_editor};
 use iced::Task;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use telchar_core::{parse_magic_comments, BuildArtifacts};
+
+// --- Funzioni pure ---
+
+/// Radice di compilazione di un `.tex` appena aperto: `% !TeX root = ...` (relativo alla
+/// cartella del file) oppure il file stesso. Stessa regola usata da `avvia_esecuzione`.
+pub(crate) fn radice_per(path: &Path, testo: &str) -> PathBuf {
+    match parse_magic_comments(testo).root {
+        Some(r) => match path.parent() {
+            Some(cartella) => cartella.join(r),
+            None => r,
+        },
+        None => path.to_path_buf(),
+    }
+}
+
+/// PDF atteso accanto alla radice di compilazione del `.tex` aperto (profili predefiniti:
+/// nessun `-output-directory` né `-jobname`).
+pub(crate) fn pdf_atteso(path: &Path, testo: &str) -> PathBuf {
+    radice_per(path, testo).with_extension("pdf")
+}
 
 // --- Operazioni asincrone composte (dialogo + file system) ---
 
@@ -44,20 +65,41 @@ impl Telchar {
     pub(crate) fn update_io(&mut self, messaggio: IoMessage) -> Task<Message> {
         match messaggio {
             IoMessage::FileAperto(Ok((path, testo))) => {
+                let pdf = pdf_atteso(&path, &testo);
                 self.contenuto = text_editor::Content::with_text(&testo);
                 self.stato = path.display().to_string();
                 self.file_corrente = Some(path);
                 self.modificato = false;
                 self.diagnostics.clear();
                 self.ultimo_output = None;
-                self.azzera_pdf();
-                scrollable::scroll_to(
-                    id_scroll_editor(),
-                    scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                )
+                self.menu_editor = None;
+
+                match self.riga_pendente.take() {
+                    // Salto da SyncTeX (ricerca inversa): si resta nello stesso progetto,
+                    // quindi il PDF mostrato resta com'e' (e con lui gli artefatti SyncTeX).
+                    Some(riga) => self.vai_a_riga(riga),
+                    None => {
+                        self.azzera_pdf();
+                        // PDF gia' compilato accanto alla radice: lo si carica subito.
+                        let carica_pdf = if pdf.is_file() {
+                            self.carica_pdf(BuildArtifacts::from_pdf(pdf))
+                        } else {
+                            Task::none()
+                        };
+                        let in_cima = scrollable::scroll_to(
+                            id_scroll_editor(),
+                            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                        );
+                        Task::batch([in_cima, carica_pdf])
+                    }
+                }
             }
-            IoMessage::FileAperto(Err(IoError::Annullato)) => Task::none(),
+            IoMessage::FileAperto(Err(IoError::Annullato)) => {
+                self.riga_pendente = None;
+                Task::none()
+            }
             IoMessage::FileAperto(Err(e)) => {
+                self.riga_pendente = None;
                 self.stato = e.to_string();
                 Task::none()
             }
@@ -76,5 +118,72 @@ impl Telchar {
                 self.salvato_per_compilare(id, risultato)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn senza_magic_comment_la_radice_e_il_file_stesso() {
+        let path = Path::new("/tmp/doc/main.tex");
+        assert_eq!(radice_per(path, "\\documentclass{article}\n"), path);
+    }
+
+    #[test]
+    fn root_relativo_si_risolve_rispetto_alla_cartella_del_file() {
+        let path = Path::new("/tmp/doc/sez/intro.tex");
+        let radice = radice_per(path, "% !TeX root = ../main.tex\n\\section{A}\n");
+        assert_eq!(radice, PathBuf::from("/tmp/doc/sez").join("../main.tex"));
+    }
+
+    #[test]
+    fn root_nella_stessa_cartella() {
+        let path = Path::new("/tmp/doc/cap1.tex");
+        let radice = radice_per(path, "%!TEX root = main.tex\n");
+        assert_eq!(radice, PathBuf::from("/tmp/doc/main.tex"));
+    }
+
+    #[test]
+    fn root_assoluto_resta_tale() {
+        let assoluto = std::env::temp_dir().join("progetto").join("main.tex");
+        let testo = format!("% !TeX root = {}\n", assoluto.display());
+        let radice = radice_per(Path::new("/tmp/doc/sez/a.tex"), &testo);
+        assert_eq!(radice, assoluto);
+    }
+
+    #[test]
+    fn pdf_atteso_accanto_al_file() {
+        assert_eq!(
+            pdf_atteso(Path::new("/tmp/doc/main.tex"), "\\begin{document}\n"),
+            PathBuf::from("/tmp/doc/main.pdf")
+        );
+    }
+
+    #[test]
+    fn pdf_atteso_segue_la_radice_dei_magic_comments() {
+        assert_eq!(
+            pdf_atteso(Path::new("/tmp/doc/sez/a.tex"), "% !TeX root = ../main.tex\n"),
+            PathBuf::from("/tmp/doc/sez").join("../main.pdf")
+        );
+    }
+
+    #[test]
+    fn pdf_atteso_con_percorso_senza_cartella() {
+        assert_eq!(
+            pdf_atteso(Path::new("main.tex"), ""),
+            PathBuf::from("main.pdf")
+        );
+    }
+
+    #[test]
+    fn magic_comment_oltre_le_prime_50_righe_si_ignora() {
+        let mut testo = "\n".repeat(60);
+        testo.push_str("% !TeX root = altro.tex\n");
+        assert_eq!(
+            pdf_atteso(Path::new("/tmp/doc/main.tex"), &testo),
+            PathBuf::from("/tmp/doc/main.pdf")
+        );
     }
 }

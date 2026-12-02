@@ -1,9 +1,11 @@
-use crate::app::{id_scroll_pdf, Message, PdfEventMsg, PdfScroll, Telchar};
+use crate::app::{id_scroll_pdf, MenuPdf, Message, PdfEventMsg, PdfScroll, Telchar};
+use crate::dialogs;
 use iced::futures::stream::{self, Stream};
 use iced::widget::{image, scrollable};
 use iced::{Point, Task};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use telchar_core::{BuildArtifacts, PdfLocation};
 use telchar_pdf::units::{self, pt_to_px, px_to_pt, PageLayout, DPI_BASE};
 use telchar_pdf::{EventReceiver, PdfEvent, PdfOverlay, PdfRequest, PdfWorker};
@@ -12,11 +14,20 @@ use telchar_synctex::{forward, inverse, SyncTexError};
 const DURATA_OVERLAY_MS: u64 = 2500;
 /// Pagine adiacenti precaricate per lato oltre a quelle visibili.
 const BUFFER_PAGINE: usize = 1;
-const SOGLIA_DOPPIO_CLIC: Duration = Duration::from_millis(400);
-const TOLLERANZA_DOPPIO_CLIC_PX: f32 = 6.0;
 
-pub(crate) fn e_doppio_clic(dt: Duration, p1: Point, p2: Point) -> bool {
-    dt <= SOGLIA_DOPPIO_CLIC && (p2.x - p1.x).hypot(p2.y - p1.y) <= TOLLERANZA_DOPPIO_CLIC_PX
+/// Cartella da cui far partire il dialogo "Apri PDF": quella della radice dell'ultima build,
+/// altrimenti quella del file aperto. `None` se nessuna delle due e' nota.
+pub(crate) fn cartella_dialogo(radice: Option<&Path>, file: Option<&Path>) -> Option<PathBuf> {
+    [radice, file].into_iter().flatten().find_map(|p| {
+        p.parent()
+            .filter(|cartella| !cartella.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    })
+}
+
+/// `true` se il punto (coordinate nel contenuto dello scrollable) cade su una pagina.
+pub(crate) fn punto_su_pagina(layout: &PageLayout, punto: Point) -> bool {
+    layout.hit_test(punto.x, punto.y).is_some()
 }
 
 fn flusso_eventi(rx: EventReceiver) -> impl Stream<Item = PdfEvent> {
@@ -49,6 +60,10 @@ impl Telchar {
     pub(crate) fn update_pdf(&mut self, messaggio: PdfEventMsg) -> Task<Message> {
         match messaggio {
             PdfEventMsg::FileLetto(risultato) => self.pdf_letto(risultato),
+            PdfEventMsg::PdfScelto(scelta) => match scelta {
+                Some(path) => self.apri_pdf_da_file(path),
+                None => Task::none(),
+            },
             PdfEventMsg::Worker(evento) => self.evento_worker(evento),
             PdfEventMsg::Scrolled(vp) => {
                 self.pdf_scroll = PdfScroll {
@@ -56,6 +71,8 @@ impl Telchar {
                     y: vp.absolute_offset().y,
                     altezza: vp.bounds().height,
                 };
+                // Il menu e' ancorato al pannello, non al contenuto: scorrendo non ha piu' senso.
+                self.menu_pdf = None;
                 self.aggiorna_pagina_corrente();
                 self.solicita_visibili();
                 Task::none()
@@ -64,21 +81,23 @@ impl Telchar {
                 self.pdf_cursor = Some(punto);
                 Task::none()
             }
-            PdfEventMsg::Clicked => {
-                let Some(punto) = self.pdf_cursor else {
+            PdfEventMsg::MovedPannello(punto) => {
+                self.pdf_cursor_pannello = Some(punto);
+                Task::none()
+            }
+            PdfEventMsg::RightClicked => {
+                self.apri_menu_pdf();
+                Task::none()
+            }
+            PdfEventMsg::VaiAlSorgente => {
+                let Some(menu) = self.menu_pdf.take() else {
                     return Task::none();
                 };
-                let ora = Instant::now();
-                let doppio = self
-                    .ultimo_click_pdf
-                    .is_some_and(|(t, p)| e_doppio_clic(ora.saturating_duration_since(t), p, punto));
-                if doppio {
-                    self.ultimo_click_pdf = None;
-                    self.inverse_search()
-                } else {
-                    self.ultimo_click_pdf = Some((ora, punto));
-                    Task::none()
-                }
+                self.inverse_search(menu.contenuto)
+            }
+            PdfEventMsg::ChiudiMenu => {
+                self.menu_pdf = None;
+                Task::none()
             }
             PdfEventMsg::ForwardResult(r) => self.forward_risultato(r),
             PdfEventMsg::InverseResult(r) => match r {
@@ -94,6 +113,53 @@ impl Telchar {
                 }
                 Task::none()
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ apertura manuale
+
+    /// Dialogo "Apri PDF", a partire dalla cartella del file/progetto corrente.
+    pub(crate) fn apri_pdf(&self) -> Task<Message> {
+        let cartella = cartella_dialogo(self.radice_build.as_deref(), self.file_corrente.as_deref());
+        Task::perform(dialogs::scegli_pdf(cartella), |r| {
+            Message::Pdf(PdfEventMsg::PdfScelto(r))
+        })
+    }
+
+    /// Carica un PDF scelto a mano: gli altri artefatti (`.synctex.gz`, `.log`...) si
+    /// ricavano accanto al PDF.
+    fn apri_pdf_da_file(&mut self, path: PathBuf) -> Task<Message> {
+        if self.pdf_worker.is_none() {
+            self.stato = "Visualizzatore PDF non disponibile".into();
+            return Task::none();
+        }
+        self.stato = format!("PDF: {}", path.display());
+        self.azzera_pdf();
+        let carica = self.carica_pdf(BuildArtifacts::from_pdf(path));
+        let in_cima = scrollable::scroll_to(
+            id_scroll_pdf(),
+            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+        Task::batch([carica, in_cima])
+    }
+
+    // ------------------------------------------------------------------ menu contestuale
+
+    /// Apre "Vai al sorgente" solo se il clic destro e' caduto su una pagina.
+    fn apri_menu_pdf(&mut self) {
+        let sopra_una_pagina = match (self.pdf_cursor, self.pdf_layout.as_ref()) {
+            (Some(punto), Some(layout)) => punto_su_pagina(layout, punto),
+            _ => false,
+        };
+        match (self.pdf_cursor, self.pdf_cursor_pannello) {
+            (Some(contenuto), Some(pannello)) if sopra_una_pagina => {
+                self.menu_editor = None;
+                self.menu_pdf = Some(MenuPdf {
+                    pannello,
+                    contenuto,
+                });
+            }
+            _ => self.menu_pdf = None,
         }
     }
 
@@ -187,7 +253,8 @@ impl Telchar {
         self.pagine_richieste.clear();
         self.pdf_scroll = PdfScroll::default();
         self.pdf_cursor = None;
-        self.ultimo_click_pdf = None;
+        self.pdf_cursor_pannello = None;
+        self.menu_pdf = None;
         self.overlay = None;
         self.pagina_corrente = 0;
         self.total_pages = 0;
@@ -307,7 +374,7 @@ impl Telchar {
     /// Editor -> PDF, dal cursore.
     pub(crate) fn forward_search(&mut self) -> Task<Message> {
         let Some(artifacts) = self.pdf_artifacts.clone() else {
-            self.stato = "SyncTeX: compila il documento prima".into();
+            self.stato = "SyncTeX: compila il documento o apri un PDF prima".into();
             return Task::none();
         };
         let Some(posizione) = self.posizione_cursore() else {
@@ -364,13 +431,11 @@ impl Telchar {
         Task::batch([scorrimento, scadenza])
     }
 
-    /// PDF -> Editor, dal doppio clic: hit-test verticale, px -> pt, `synctex edit`.
-    fn inverse_search(&mut self) -> Task<Message> {
-        let (Some(layout), Some(punto), Some(artifacts)) = (
-            self.pdf_layout.as_ref(),
-            self.pdf_cursor,
-            self.pdf_artifacts.clone(),
-        ) else {
+    /// PDF -> Editor, dal punto cliccato (coordinate nel contenuto dello scrollable):
+    /// hit-test verticale, px -> pt, `synctex edit`.
+    fn inverse_search(&mut self, punto: Point) -> Task<Message> {
+        let (Some(layout), Some(artifacts)) = (self.pdf_layout.as_ref(), self.pdf_artifacts.clone())
+        else {
             return Task::none();
         };
         let Some(colpo) = layout.hit_test(punto.x, punto.y) else {
@@ -388,22 +453,56 @@ impl Telchar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use telchar_pdf::PageSize;
 
-    #[test]
-    fn riconosce_doppio_clic_ravvicinato() {
-        let a = Point::new(100.0, 200.0);
-        let b = Point::new(103.0, 202.0);
-        assert!(e_doppio_clic(Duration::from_millis(200), a, b));
+    fn una_pagina() -> PageLayout {
+        PageLayout::new(
+            &[PageSize {
+                width_pt: 72.0,
+                height_pt: 72.0,
+            }],
+            1000,
+        )
     }
 
     #[test]
-    fn scarta_clic_lenti_o_lontani() {
-        let a = Point::new(100.0, 200.0);
-        assert!(!e_doppio_clic(Duration::from_millis(600), a, a));
-        assert!(!e_doppio_clic(
-            Duration::from_millis(150),
-            a,
-            Point::new(120.0, 200.0)
-        ));
+    fn cartella_dialogo_preferisce_la_radice() {
+        let radice = Path::new("/tmp/progetto/main.tex");
+        let file = Path::new("/tmp/progetto/sez/a.tex");
+        assert_eq!(
+            cartella_dialogo(Some(radice), Some(file)),
+            Some(PathBuf::from("/tmp/progetto"))
+        );
+    }
+
+    #[test]
+    fn cartella_dialogo_ripiega_sul_file_aperto() {
+        let file = Path::new("/tmp/progetto/sez/a.tex");
+        assert_eq!(
+            cartella_dialogo(None, Some(file)),
+            Some(PathBuf::from("/tmp/progetto/sez"))
+        );
+    }
+
+    #[test]
+    fn cartella_dialogo_senza_informazioni() {
+        assert_eq!(cartella_dialogo(None, None), None);
+    }
+
+    #[test]
+    fn cartella_dialogo_ignora_i_percorsi_senza_cartella() {
+        assert_eq!(cartella_dialogo(Some(Path::new("main.tex")), None), None);
+        assert_eq!(
+            cartella_dialogo(Some(Path::new("main.tex")), Some(Path::new("/x/y.tex"))),
+            Some(PathBuf::from("/x"))
+        );
+    }
+
+    #[test]
+    fn il_menu_si_apre_solo_su_una_pagina() {
+        let l = una_pagina();
+        assert!(punto_su_pagina(&l, Point::new(50.0, 50.0)));
+        assert!(!punto_su_pagina(&l, Point::new(4.0, 4.0)));
+        assert!(!punto_su_pagina(&l, Point::new(500.0, 50.0)));
     }
 }

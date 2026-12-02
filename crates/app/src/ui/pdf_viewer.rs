@@ -1,3 +1,4 @@
+use super::toolbar::strato_menu;
 use crate::app::{id_scroll_pdf, Message, PdfEventMsg, Telchar};
 use crate::command::Command;
 use iced::alignment::{Horizontal, Vertical};
@@ -84,6 +85,9 @@ fn vista_pagina<'a>(
 
 /// Pila continua di tutte le pagine: solo quelle nell'intervallo visibile (+ buffer) hanno
 /// un widget vero, le altre sono spazi con le stesse dimensioni.
+///
+/// Il tasto destro memorizza la posizione del mouse nel contenuto dello scrollable
+/// (`PdfEventMsg::RightClicked`) e apre il menu "Vai al sorgente".
 fn contenuto<'a>(app: &'a Telchar, layout: &PageLayout) -> Element<'a, Message> {
     let intervallo =
         layout.buffered_range(app.pdf_scroll.y, app.pdf_scroll.altezza, BUFFER_PAGINE);
@@ -104,7 +108,7 @@ fn contenuto<'a>(app: &'a Telchar, layout: &PageLayout) -> Element<'a, Message> 
 
     let area = mouse_area(pagine)
         .on_move(|p| Message::Pdf(PdfEventMsg::Moved(p)))
-        .on_press(Message::Pdf(PdfEventMsg::Clicked));
+        .on_right_press(Message::Pdf(PdfEventMsg::RightClicked));
 
     scrollable(area)
         .id(id_scroll_pdf())
@@ -129,6 +133,10 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     };
 
     let pulsanti = row![
+        // Sempre abilitato: serve proprio quando non c'e' ancora nessun PDF.
+        button("Apri PDF")
+            .padding([4, 10])
+            .on_press(Message::Command(Command::OpenPdf)),
         button("<").padding([4, 10]).on_press_maybe(
             (ha_pdf && app.pagina_corrente > 0)
                 .then_some(Message::Command(Command::PdfPrevPage))
@@ -152,7 +160,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 
     let corpo: Element<'_, Message> = match layout {
         Some(l) if !l.is_empty() => contenuto(app, l),
-        _ => text("Nessun PDF: compila il documento con F5.")
+        _ => text("Nessun PDF: compila il documento con F5 oppure usa Apri PDF.")
             .size(13)
             .into(),
     };
@@ -163,12 +171,26 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     }
     pannello = pannello.push(corpo);
 
-    container(pannello)
+    let riquadro = container(pannello)
         .padding(4)
         .width(Fill)
         .height(Fill)
-        .style(container::bordered_box)
-        .into()
+        .style(container::bordered_box);
+
+    // Traccia il mouse in coordinate del pannello: servono a posizionare il menu contestuale,
+    // mentre quelle del contenuto dello scrollable servono alla ricerca inversa.
+    let base = mouse_area(riquadro).on_move(|p| Message::Pdf(PdfEventMsg::MovedPannello(p)));
+
+    let mut pila = Stack::new().push(base).width(Fill).height(Fill);
+    if let Some(menu) = &app.menu_pdf {
+        pila = pila.push(strato_menu(
+            menu.pannello,
+            "Vai al sorgente",
+            Message::Pdf(PdfEventMsg::VaiAlSorgente),
+            Message::Pdf(PdfEventMsg::ChiudiMenu),
+        ));
+    }
+    pila.into()
 }
 
 #[cfg(test)]

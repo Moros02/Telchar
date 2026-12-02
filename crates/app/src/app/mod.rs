@@ -11,7 +11,6 @@ use iced::{Point, Subscription, Task};
 use scheduler::BuildScheduler;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Instant;
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::{BuildArtifacts, Diagnostic, Engine, Preset};
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
@@ -50,6 +49,15 @@ impl Default for PdfScroll {
     }
 }
 
+/// Menu contestuale aperto sul viewer PDF.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuPdf {
+    /// Dove disegnare il menu (coordinate relative al pannello del viewer).
+    pub pannello: Point,
+    /// Dove si e' cliccato (coordinate nel contenuto dello scrollable), per la ricerca inversa.
+    pub contenuto: Point,
+}
+
 pub struct Telchar {
     // --- documento ---
     pub file_corrente: Option<PathBuf>,
@@ -62,6 +70,12 @@ pub struct Telchar {
     pub modificato: bool,
     /// Ultima area visibile dell'editor (serve a seguire il cursore).
     pub editor_viewport: Option<scrollable::Viewport>,
+    /// Riga (1-based) a cui saltare appena il file richiesto e' stato caricato nell'editor.
+    pub riga_pendente: Option<usize>,
+    /// Ultima posizione del mouse sul pannello dell'editor (origine del menu contestuale).
+    pub editor_cursor: Option<Point>,
+    /// Menu contestuale dell'editor aperto in questa posizione.
+    pub menu_editor: Option<Point>,
 
     // --- build ---
     pub scheduler: BuildScheduler,
@@ -88,8 +102,10 @@ pub struct Telchar {
     pub pdf_scroll: PdfScroll,
     /// Ultima posizione del mouse nel contenuto del viewer (per la ricerca inversa).
     pub pdf_cursor: Option<Point>,
-    /// Timestamp e posizione dell'ultimo clic nel viewer (per riconoscere il doppio clic).
-    pub ultimo_click_pdf: Option<(Instant, Point)>,
+    /// Ultima posizione del mouse relativa al pannello del viewer (per il menu contestuale).
+    pub pdf_cursor_pannello: Option<Point>,
+    /// Menu contestuale del viewer aperto.
+    pub menu_pdf: Option<MenuPdf>,
     pub overlay: Option<PdfOverlay>,
     pub overlay_token: u64,
     pub pagina_corrente: usize, // 0-based
@@ -112,6 +128,9 @@ impl Telchar {
                 stato: "Nuovo file".into(),
                 modificato: true,
                 editor_viewport: None,
+                riga_pendente: None,
+                editor_cursor: None,
+                menu_editor: None,
 
                 scheduler: BuildScheduler::default(),
                 canceller: None,
@@ -130,7 +149,8 @@ impl Telchar {
                 zoom_milli: ZOOM_MILLI_100,
                 pdf_scroll: PdfScroll::default(),
                 pdf_cursor: None,
-                ultimo_click_pdf: None,
+                pdf_cursor_pannello: None,
+                menu_pdf: None,
                 overlay: None,
                 overlay_token: 0,
                 pagina_corrente: 0,
@@ -168,9 +188,16 @@ impl Telchar {
         }
     }
 
+    /// Chiude i menu contestuali di editor e viewer PDF.
+    pub(crate) fn chiudi_menu(&mut self) {
+        self.menu_editor = None;
+        self.menu_pdf = None;
+    }
+
     fn update_command(&mut self, comando: Command) -> Task<Message> {
         match comando {
             Command::Open => self.apri_file(),
+            Command::OpenPdf => self.apri_pdf(),
             Command::Save => self.salva_file(),
             Command::Build => self.avvia_build(),
             Command::BuildWith(nome) => {
@@ -191,11 +218,19 @@ impl Telchar {
                 Task::none()
             }
             Command::GoToLine(riga) => self.vai_a_riga(riga),
-            Command::ForwardSearch => self.forward_search(),
+            Command::ForwardSearch => {
+                // Vale anche per la voce "Vai al PDF" del menu contestuale: la chiude.
+                self.chiudi_menu();
+                self.forward_search()
+            }
             Command::PdfPrevPage => self.pagina_precedente(),
             Command::PdfNextPage => self.pagina_successiva(),
             Command::PdfZoomIn => self.zoom_in(),
             Command::PdfZoomOut => self.zoom_out(),
+            Command::CloseContextMenu => {
+                self.chiudi_menu();
+                Task::none()
+            }
             Command::SaveAs => Task::none(),
         }
     }

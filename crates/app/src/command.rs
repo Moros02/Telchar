@@ -7,6 +7,8 @@ use telchar_core::Engine;
 #[allow(dead_code)]
 pub enum Command {
     Open,
+    /// Apre un PDF già compilato (dialogo di selezione).
+    OpenPdf,
     Save,
     SaveAs,
     Build,
@@ -20,13 +22,17 @@ pub enum Command {
     PdfNextPage,
     PdfZoomIn,
     PdfZoomOut,
+    /// Chiude i menu contestuali aperti (editor e viewer PDF).
+    CloseContextMenu,
 }
 
-/// `command == true` richiede Ctrl (Windows/Linux) o Cmd (macOS); `false` ignora i modificatori.
+/// `command == true` richiede Ctrl (Windows/Linux) o Cmd (macOS) e fa combaciare esattamente
+/// anche Maiuscole (`shift`); `false` ignora tutti i modificatori.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shortcut {
     pub key: Key,
     pub command: bool,
+    pub shift: bool,
 }
 
 /// Unico posto dove vivono le scorciatoie.
@@ -36,6 +42,7 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
             Shortcut {
                 key: Key::Named(Named::F5),
                 command: false,
+                shift: false,
             },
             Command::Build,
         ),
@@ -43,6 +50,7 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
             Shortcut {
                 key: Key::Character("s".into()),
                 command: true,
+                shift: false,
             },
             Command::Save,
         ),
@@ -50,23 +58,55 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
             Shortcut {
                 key: Key::Character("o".into()),
                 command: true,
+                shift: false,
             },
             Command::Open,
         ),
         (
             Shortcut {
+                key: Key::Character("o".into()),
+                command: true,
+                shift: true,
+            },
+            Command::OpenPdf,
+        ),
+        (
+            Shortcut {
                 key: Key::Character("j".into()),
                 command: true,
+                shift: false,
             },
             Command::ForwardSearch,
         ),
+        (
+            Shortcut {
+                key: Key::Named(Named::Escape),
+                command: false,
+                shift: false,
+            },
+            Command::CloseContextMenu,
+        ),
     ]
+}
+
+/// Con Maiuscole premuto il tasto logico e' `"O"` e non `"o"`: i caratteri si confrontano
+/// senza distinguere maiuscole e minuscole.
+fn stessa_chiave(a: &Key, b: &Key) -> bool {
+    match (a, b) {
+        (Key::Character(x), Key::Character(y)) => x.as_str().eq_ignore_ascii_case(y.as_str()),
+        _ => a == b,
+    }
+}
+
+fn corrisponde(s: &Shortcut, key: &Key, modifiers: Modifiers) -> bool {
+    stessa_chiave(&s.key, key)
+        && (!s.command || (modifiers.command() && modifiers.shift() == s.shift))
 }
 
 pub fn da_tasto(key: &Key, modifiers: Modifiers) -> Option<Command> {
     default_keybindings()
         .into_iter()
-        .find(|(s, _)| s.key == *key && (!s.command || modifiers.command()))
+        .find(|(s, _)| corrisponde(s, key, modifiers))
         .map(|(_, c)| c)
 }
 
@@ -93,5 +133,68 @@ mod tests {
     #[test]
     fn j_senza_ctrl_non_e_un_comando() {
         assert_eq!(da_tasto(&Key::Character("j".into()), Modifiers::default()), None);
+    }
+
+    #[test]
+    fn ctrl_o_apre_il_tex() {
+        assert_eq!(
+            da_tasto(&Key::Character("o".into()), Modifiers::COMMAND),
+            Some(Command::Open)
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_o_apre_il_pdf() {
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(
+            da_tasto(&Key::Character("o".into()), mods),
+            Some(Command::OpenPdf)
+        );
+        // Con Maiuscole il tasto logico e' maiuscolo.
+        assert_eq!(
+            da_tasto(&Key::Character("O".into()), mods),
+            Some(Command::OpenPdf)
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_o_non_apre_il_tex() {
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_ne!(
+            da_tasto(&Key::Character("O".into()), mods),
+            Some(Command::Open)
+        );
+    }
+
+    #[test]
+    fn ctrl_s_con_shift_non_salva() {
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(da_tasto(&Key::Character("s".into()), mods), None);
+    }
+
+    #[test]
+    fn o_senza_ctrl_non_e_un_comando() {
+        assert_eq!(da_tasto(&Key::Character("o".into()), Modifiers::default()), None);
+    }
+
+    #[test]
+    fn esc_chiude_i_menu_contestuali() {
+        assert_eq!(
+            da_tasto(&Key::Named(Named::Escape), Modifiers::default()),
+            Some(Command::CloseContextMenu)
+        );
+    }
+
+    #[test]
+    fn nessuna_scorciatoia_duplicata() {
+        let tutte = default_keybindings();
+        for (i, (a, _)) in tutte.iter().enumerate() {
+            for (b, _) in tutte.iter().skip(i + 1) {
+                assert!(
+                    !(stessa_chiave(&a.key, &b.key) && a.command == b.command && a.shift == b.shift),
+                    "scorciatoia duplicata: {a:?}"
+                );
+            }
+        }
     }
 }

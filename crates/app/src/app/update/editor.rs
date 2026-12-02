@@ -1,11 +1,16 @@
 use crate::app::{id_scroll_editor, EditorMessage, IoMessage, Message, Telchar};
-use crate::command::Command;
 use crate::editor::metriche;
 use iced::widget::scrollable;
 use iced::widget::text_editor::{self, Action, Motion};
 use iced::Task;
 use std::path::Path;
 use telchar_core::{Diagnostic, SourceLocation};
+
+/// Dimensioni assunte per l'editor finche' lo `scrollable` non ha notificato la sua area
+/// (`on_scroll` scatta solo dopo il primo scorrimento): senza, un salto di riga subito dopo
+/// l'apertura di un file non scorrerebbe affatto.
+const LARGHEZZA_VISTA_PREDEFINITA: f32 = 800.0;
+const ALTEZZA_VISTA_PREDEFINITA: f32 = 600.0;
 
 /// `true` se i due percorsi indicano lo stesso file (uguali o con stessa forma canonica).
 fn stesso_file(a: &Path, b: &Path) -> bool {
@@ -16,12 +21,26 @@ fn stesso_file(a: &Path, b: &Path) -> bool {
         )
 }
 
+/// Ordinata (px, nel contenuto dello scrollable) della cima della riga logica `riga`
+/// (0-based), date le righe visuali occupate da ogni riga logica. Stima: vedi `metriche`.
+pub(crate) fn cima_riga_px(righe_visuali: &[usize], riga: usize) -> f32 {
+    let prima: usize = righe_visuali.iter().take(riga).sum();
+    metriche::PADDING_EDITOR + prima as f32 * metriche::ALTEZZA_RIGA
+}
+
+/// Offset dello scrollable che porta una riga con la cima in `cima` a circa un terzo
+/// dall'alto della vista (come nel viewer PDF), mai negativo.
+pub(crate) fn offset_per_mostrare(cima: f32, altezza_vista: f32) -> f32 {
+    (cima - altezza_vista / 3.0).max(0.0)
+}
+
 impl Telchar {
     pub(crate) fn update_editor(&mut self, messaggio: EditorMessage) -> Task<Message> {
         match messaggio {
             EditorMessage::Action(action) => {
                 if action.is_edit() {
                     self.modificato = true;
+                    self.menu_editor = None;
                 }
                 // Click/trascinamento/rotella non devono muovere la vista.
                 let segui = matches!(
@@ -44,6 +63,21 @@ impl Telchar {
                 if !action.is_edit() {
                     self.log_content.perform(action);
                 }
+                Task::none()
+            }
+            EditorMessage::Moved(punto) => {
+                self.editor_cursor = Some(punto);
+                Task::none()
+            }
+            EditorMessage::RightClicked => {
+                if let Some(punto) = self.editor_cursor {
+                    self.menu_pdf = None;
+                    self.menu_editor = Some(punto);
+                }
+                Task::none()
+            }
+            EditorMessage::ChiudiMenu => {
+                self.menu_editor = None;
                 Task::none()
             }
         }
@@ -82,8 +116,9 @@ impl Telchar {
         })
     }
 
-    /// Porta l'editor alla posizione sorgente indicata, aprendo prima il file se e' diverso
-    /// da quello attivo.
+    /// Porta l'editor alla posizione sorgente indicata. Se il file e' diverso da quello attivo
+    /// lo apre e memorizza la riga in `riga_pendente`: il salto avviene in `update_io` appena
+    /// il testo e' stato caricato nell'editor.
     pub(crate) fn vai_a_sorgente(&mut self, posizione: SourceLocation) -> Task<Message> {
         let e_aperto = self
             .file_corrente
@@ -99,15 +134,16 @@ impl Telchar {
             );
             return Task::none();
         }
-        let riga = posizione.line;
+        self.riga_pendente = Some(posizione.line);
         let path = posizione.file;
         Task::perform(
             async move { crate::io::leggi(&path).await.map(|testo| (path, testo)) },
             |r| Message::Io(IoMessage::FileAperto(r)),
         )
-        .chain(Task::done(Message::Command(Command::GoToLine(riga))))
     }
 
+    /// Salta alla riga (1-based): sposta il cursore, seleziona la riga, mette a fuoco
+    /// l'editor e scorre in modo che la riga sia ben visibile.
     pub(crate) fn vai_a_riga(&mut self, riga: usize) -> Task<Message> {
         let ultima = self.contenuto.line_count().saturating_sub(1);
         let target = riga.saturating_sub(1).min(ultima);
@@ -121,7 +157,34 @@ impl Telchar {
             guard += 1;
         }
         self.contenuto.perform(Action::Move(Motion::Home));
-        self.segui_cursore()
+        // L'intera riga logica (anche se va a capo), cosi' il salto e' ben visibile.
+        self.contenuto.perform(Action::SelectLine);
+        self.menu_editor = None;
+
+        // iced 0.13 non permette di mettere a fuoco un `text_editor` per id: `focus_next`
+        // sceglie il primo widget focalizzabile, cioe' l'editor (e' il primo nell'albero).
+        // Un clic altrove toglie gia' il fuoco agli editor, quindi di norma nessuno e' a fuoco.
+        Task::batch([iced::widget::focus_next(), self.scorri_a_riga(target)])
+    }
+
+    /// Scorre lo `scrollable` dell'editor fino a mostrare la riga logica `target` (0-based).
+    fn scorri_a_riga(&self, target: usize) -> Task<Message> {
+        let (larghezza, altezza) = self
+            .editor_viewport
+            .as_ref()
+            .map(|vp| (vp.bounds().width, vp.bounds().height))
+            .unwrap_or((LARGHEZZA_VISTA_PREDEFINITA, ALTEZZA_VISTA_PREDEFINITA));
+
+        let n_righe = self.contenuto.line_count().max(1);
+        let colonne = metriche::colonne(larghezza, n_righe);
+        let testo = self.contenuto.text();
+        let righe = metriche::righe_per_linea(&testo, n_righe, colonne);
+
+        let y = offset_per_mostrare(cima_riga_px(&righe, target), altezza);
+        scrollable::scroll_to(
+            id_scroll_editor(),
+            scrollable::AbsoluteOffset { x: 0.0, y },
+        )
     }
 
     /// Fa scorrere l'editor in modo che il cursore resti visibile.
@@ -175,6 +238,10 @@ impl Telchar {
 mod tests {
     use super::*;
 
+    fn close(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-3, "{a} != {b}");
+    }
+
     #[test]
     fn stesso_file_per_percorsi_uguali() {
         let p = std::env::temp_dir().join("telchar_inesistente.tex");
@@ -198,5 +265,39 @@ mod tests {
         assert!(stesso_file(&file, &alternativo));
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn cima_della_prima_riga_e_il_padding() {
+        close(cima_riga_px(&[1, 1, 1], 0), metriche::PADDING_EDITOR);
+    }
+
+    #[test]
+    fn cima_somma_le_righe_visuali_precedenti() {
+        // La riga 2 segue una riga da 1 e una da 3 righe visuali.
+        close(
+            cima_riga_px(&[1, 3, 1], 2),
+            metriche::PADDING_EDITOR + 4.0 * metriche::ALTEZZA_RIGA,
+        );
+    }
+
+    #[test]
+    fn cima_oltre_la_fine_non_va_in_panico() {
+        close(
+            cima_riga_px(&[2, 2], 10),
+            metriche::PADDING_EDITOR + 4.0 * metriche::ALTEZZA_RIGA,
+        );
+        close(cima_riga_px(&[], 3), metriche::PADDING_EDITOR);
+    }
+
+    #[test]
+    fn offset_porta_la_riga_a_un_terzo_dall_alto() {
+        close(offset_per_mostrare(500.0, 300.0), 400.0);
+    }
+
+    #[test]
+    fn offset_non_e_mai_negativo() {
+        close(offset_per_mostrare(10.0, 300.0), 0.0);
+        close(offset_per_mostrare(0.0, 600.0), 0.0);
     }
 }
