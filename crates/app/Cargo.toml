@@ -7,8 +7,9 @@ edition.workspace = true
 telchar-core = { path = "../core" }
 telchar-build = { path = "../build" }
 telchar-pdf = { path = "../pdf" }
+telchar-synctex = { path = "../synctex" }
 iced = { version = "0.13", features = ["tokio", "highlighter", "image", "lazy"] }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "rt-multi-thread", "time"] }
 # Su Linux rfd usa xdg-portal: va abbinato a un runtime. Usiamo tokio (gia' in uso da iced)
 # invece di async-std (default). Su Windows/macOS queste feature sono ininfluenti.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

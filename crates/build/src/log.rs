@@ -11,12 +11,22 @@ pub fn tail(log: &str, n: usize) -> String {
     righe[righe.len().saturating_sub(n)..].join("\n")
 }
 
-/// `true` se il log chiede un'ulteriore passata TeX.
+/// Messaggio di biblatex quando il `.bbl` manca o non corrisponde al `.bcf`.
+pub const RICHIEDE_BIBER: &str = "Please (re)run Biber";
+
+/// `true` se il log chiede di rilanciare biber.
+pub fn log_richiede_biber(log: &str) -> bool {
+    log.contains(RICHIEDE_BIBER)
+}
+
+/// `true` se il log chiede un'ulteriore passata TeX (riferimenti, citazioni, biblatex).
 pub fn needs_rerun(log: &str) -> bool {
     [
         "Rerun to get cross-references right",
         "Please rerun LaTeX",
+        RICHIEDE_BIBER,
         "Rerun to get citations correct",
+        "There were undefined references",
     ]
     .iter()
     .any(|segnale| log.contains(*segnale))
@@ -498,20 +508,43 @@ mod tests {
     }
 
     #[test]
-    fn needs_rerun_riconosce_i_segnali() {
+    fn needs_rerun_riconosce_i_segnali_latex() {
         assert!(needs_rerun(
             "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.\n"
         ));
-        assert!(needs_rerun("Package biblatex Warning: Please rerun LaTeX.\n"));
         assert!(needs_rerun(
             "LaTeX Warning: Citation(s) may have changed.\n(LaTeX)                Rerun to get citations correct.\n"
         ));
     }
 
     #[test]
+    fn needs_rerun_riconosce_i_warning_di_biblatex() {
+        assert!(needs_rerun("Package biblatex Warning: Please rerun LaTeX.\n"));
+        assert!(needs_rerun(
+            "Package biblatex Warning: Please (re)run Biber on the file:\n(biblatex)                main\n(biblatex)                and rerun LaTeX afterwards.\n"
+        ));
+    }
+
+    #[test]
+    fn needs_rerun_riconosce_i_riferimenti_non_risolti() {
+        assert!(needs_rerun("LaTeX Warning: There were undefined references.\n"));
+    }
+
+    #[test]
     fn needs_rerun_negativo() {
         assert!(!needs_rerun("Output written on main.pdf (1 page, 1234 bytes).\n"));
-        assert!(!needs_rerun("Package biblatex Warning: Please (re)run Biber on the file: main\n"));
+        assert!(!needs_rerun(
+            "LaTeX Warning: Reference `x' on page 1 undefined on input line 5.\n"
+        ));
         assert!(!needs_rerun(""));
+    }
+
+    #[test]
+    fn richiesta_di_biber_dal_log() {
+        assert!(log_richiede_biber(
+            "Package biblatex Warning: Please (re)run Biber on the file:\n"
+        ));
+        assert!(!log_richiede_biber("Package biblatex Warning: Please rerun LaTeX.\n"));
+        assert!(!log_richiede_biber(""));
     }
 }

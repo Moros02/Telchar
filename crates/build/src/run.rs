@@ -1,7 +1,8 @@
 use crate::bib::{
-    costruisci_impronta, deve_eseguire_bib, nomi_bib, rileva_post_step, AuxFingerprint, BibStamp,
+    bbl_valido, costruisci_impronta, deve_eseguire_bib, nomi_bib, rileva_post_step,
+    AuxFingerprint, BibStamp,
 };
-use crate::log::{needs_rerun, parse_diagnostics, tail};
+use crate::log::{log_richiede_biber, needs_rerun, parse_diagnostics, tail};
 use crate::plan::{comando_post, expected_artifacts, plan, CommandSpec};
 use crate::process;
 use std::future::pending;
@@ -306,14 +307,9 @@ fn descrizione_post(post: &PostStep) -> String {
     }
 }
 
-async fn impronta_corrente(
-    post: &PostStep,
-    aux: Option<&str>,
-    bcf: Option<&str>,
-    cartella: &Path,
-) -> AuxFingerprint {
+async fn impronta_corrente(aux: Option<&str>, bcf: Option<&str>, cartella: &Path) -> AuxFingerprint {
     let mut bib = Vec::new();
-    for nome in nomi_bib(post, aux, bcf) {
+    for nome in nomi_bib(aux, bcf) {
         let path = cartella.join(&nome);
         let meta = tokio::fs::metadata(&path).await.ok();
         bib.push(BibStamp {
@@ -322,14 +318,16 @@ async fn impronta_corrente(
             path,
         });
     }
-    costruisci_impronta(post, aux, bcf, bib)
+    costruisci_impronta(aux, bcf, bib)
 }
 
 /// Pipeline adattiva:
 /// 1. passata singola per profili `Fast`/`Draft` e motori atomici (`Tectonic`, `Latexmk`);
-/// 2. per `Final`: dopo la prima passata si rileva biber/bibtex da `.bcf`/`.aux`
-///    e lo si esegue solo se l'impronta delle citazioni e' cambiata o manca il `.bbl`;
-/// 3. passate successive solo se il log lo richiede (`needs_rerun`), fino a `MAX_PASSATE_TEX`.
+/// 2. per `Final`: dopo la prima passata si rileva biber/bibtex da `.bcf`/`.aux`/log e lo si
+///    esegue se manca un `.bbl` valido (`\entry`/`\bibitem`), se l'impronta delle citazioni
+///    e' cambiata o se il log chiede `Please (re)run Biber`;
+/// 3. dopo biber/bibtex la passata successiva e' sempre eseguita; poi si continua finche'
+///    `needs_rerun` e' vero, fino a `MAX_PASSATE_TEX` passate in totale.
 async fn pipeline(req: &BuildRequest, corsa: &mut Corsa<'_>) -> Result<CompileOutput, Stop> {
     let profile = &req.profile;
     let artifacts = expected_artifacts(&req.root, profile);
@@ -354,11 +352,13 @@ async fn pipeline(req: &BuildRequest, corsa: &mut Corsa<'_>) -> Result<CompileOu
         let aux = leggi_opzionale(&artifacts.aux).await;
         let bcf = leggi_opzionale(&artifacts.bcf).await;
 
-        if let Some(post) = rileva_post_step(aux.as_deref(), bcf.as_deref()) {
-            let nuova = impronta_corrente(&post, aux.as_deref(), bcf.as_deref(), &passata.cwd).await;
-            let bbl_esiste = tokio::fs::metadata(&artifacts.bbl).await.is_ok();
+        if let Some(post) = rileva_post_step(aux.as_deref(), bcf.as_deref(), &log) {
+            let nuova = impronta_corrente(aux.as_deref(), bcf.as_deref(), &passata.cwd).await;
+            let bbl = leggi_opzionale(&artifacts.bbl).await;
+            let valido = bbl_valido(&post, bbl.as_deref());
+            let forzato = matches!(post, PostStep::Biber) && log_richiede_biber(&log);
 
-            if deve_eseguire_bib(bbl_esiste, &nuova, req.impronta_precedente.as_ref()) {
+            if deve_eseguire_bib(forzato, valido, &nuova, req.impronta_precedente.as_ref()) {
                 if let Some(cmd) = comando_post(&req.root, profile, &post) {
                     let o = corsa.esegui(&cmd, descrizione_post(&post)).await?;
                     if !o.status.success() {
