@@ -1,9 +1,10 @@
+use super::stile;
 use crate::app::{Message, Telchar};
 use crate::command::Command;
 use iced::widget::{
     button, column, container, horizontal_space, mouse_area, pick_list, row, text,
 };
-use iced::{Alignment, Element, Fill, Padding, Point};
+use iced::{Alignment, Element, Fill, Length, Padding, Point};
 use telchar_core::{Engine, Preset};
 
 /// Padding che porta l'angolo in alto a sinistra di un elemento nel punto `p`
@@ -18,8 +19,6 @@ pub(super) fn padding_menu(p: Point) -> Padding {
 }
 
 /// Strato per `Stack` con un menu contestuale a piu' voci nel punto `posizione`.
-/// Un clic sinistro fuori dalle voci emette `chiudi`; un clic su una voce emette la sua azione.
-/// Condiviso dai menu dell'editor e del viewer PDF.
 pub(super) fn strato_menu_voci<'a>(
     posizione: Point,
     voci: Vec<(&'a str, Message)>,
@@ -53,72 +52,130 @@ pub(super) fn strato_menu<'a>(
     strato_menu_voci(posizione, vec![(etichetta, azione)], chiudi)
 }
 
-pub fn view(app: &Telchar) -> Element<'_, Message> {
-    let in_corso = app.in_compilazione();
-
-    let btn_compila = if in_corso {
-        button("Compilazione...").padding([6, 12])
-    } else {
-        button("Compila (F5)")
-            .padding([6, 12])
-            .on_press(Message::Command(Command::Build))
-    };
-
-    let btn_annulla = button("Annulla")
-        .padding([6, 12])
-        .on_press_maybe(in_corso.then_some(Message::Command(Command::CancelBuild)));
-
-    let btn_vai_al_pdf = button("Vai al PDF (Ctrl+J)")
-        .padding([6, 12])
-        .on_press(Message::Command(Command::ForwardSearch));
-
-    let btn_definizione = button("Definizione (F12)")
-        .padding([6, 12])
-        .on_press(Message::Command(Command::GoToDefinition));
-
-    let btn_outline = button(if app.mostra_outline {
-        "Outline: sì"
-    } else {
-        "Outline: no"
-    })
-    .padding([6, 12])
-    .on_press(Message::Command(Command::ToggleOutline));
-
-    let selettore_profilo = pick_list(Preset::ALL, Some(app.profilo), |p: Preset| {
-        Message::Command(Command::SelectProfile(p.name().to_string()))
-    });
-
-    let selettore_motore = pick_list(Engine::ALL, Some(app.motore), |e: Engine| {
-        Message::Command(Command::SelectEngine(e))
-    });
-
+/// Fascia superiore (`barra_navigazione_comandi`: 30 px, #34454C).
+pub fn barra_navigazione(app: &Telchar) -> Element<'_, Message> {
     let testo_stato = if app.modificato {
         format!("{} *", app.stato)
     } else {
         app.stato.clone()
     };
 
-    row![
-        button("Apri (Ctrl+O)")
-            .padding([6, 12])
+    let contenuto = row![
+        text("Telchar").size(13).color(stile::TESTO_CHIARO),
+        button(text("Apri").size(12))
+            .padding([2, 8])
+            .style(button::text)
             .on_press(Message::Command(Command::Open)),
-        button("Salva (Ctrl+S)")
+        button(text("Salva").size(12))
+            .padding([2, 8])
+            .style(button::text)
+            .on_press(Message::Command(Command::Save)),
+        button(text("Compila").size(12))
+            .padding([2, 8])
+            .style(button::text)
+            .on_press(Message::Command(Command::Build)),
+        button(text("Outline").size(12))
+            .padding([2, 8])
+            .style(button::text)
+            .on_press(Message::Command(Command::ToggleOutline)),
+        horizontal_space(),
+        text(app.lsp_stato.clone())
+            .size(12)
+            .color(stile::TESTO_ATTENUATO),
+        text(testo_stato).size(12).color(stile::TESTO_CHIARO),
+    ]
+    .spacing(10)
+    .padding([0, 12])
+    .align_y(Alignment::Center);
+
+    container(contenuto)
+        .width(Fill)
+        .height(Length::Fixed(30.0))
+        .align_y(Alignment::Center)
+        .style(stile::contenitore_slate)
+        .into()
+}
+
+/// Seconda fascia (`Pulsanti_rapidi`: 50 px, #34454C).
+pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
+    let in_corso = app.in_compilazione();
+
+    let btn_compila = if in_corso {
+        button(text("Compilazione...").size(13))
             .padding([6, 12])
+            .style(stile::bottone_barra)
+    } else {
+        button(text("Compila (F5)").size(13))
+            .padding([6, 12])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::Build))
+    };
+
+    let btn_annulla = button(text("Annulla").size(13))
+        .padding([6, 12])
+        .style(stile::bottone_barra)
+        .on_press_maybe(in_corso.then_some(Message::Command(Command::CancelBuild)));
+
+    let btn_vai_al_pdf = button(text("Vai al PDF (Ctrl+J)").size(13))
+        .padding([6, 12])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::ForwardSearch));
+
+    let btn_definizione = button(text("Definizione (F12)").size(13))
+        .padding([6, 12])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::GoToDefinition));
+
+    let btn_outline = button(
+        text(if app.mostra_outline {
+            "Outline: sì"
+        } else {
+            "Outline: no"
+        })
+        .size(13),
+    )
+    .padding([6, 12])
+    .style(stile::bottone_barra)
+    .on_press(Message::Command(Command::ToggleOutline));
+
+    let selettore_profilo = pick_list(Preset::ALL, Some(app.profilo), |p: Preset| {
+        Message::Command(Command::SelectProfile(p.name().to_string()))
+    })
+    .text_size(13);
+
+    let selettore_motore = pick_list(Engine::ALL, Some(app.motore), |e: Engine| {
+        Message::Command(Command::SelectEngine(e))
+    })
+    .text_size(13);
+
+    let contenuto = row![
+        button(text("Apri (Ctrl+O)").size(13))
+            .padding([6, 12])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::Open)),
+        button(text("Salva (Ctrl+S)").size(13))
+            .padding([6, 12])
+            .style(stile::bottone_barra)
             .on_press(Message::Command(Command::Save)),
         btn_compila,
         btn_annulla,
         btn_vai_al_pdf,
         btn_definizione,
         btn_outline,
+        horizontal_space(),
         selettore_profilo,
         selettore_motore,
-        horizontal_space(),
-        text(app.lsp_stato.clone()).size(13),
-        text(testo_stato).size(13),
     ]
     .spacing(8)
-    .align_y(Alignment::Center)
-    .into()
+    .padding([0, 12])
+    .align_y(Alignment::Center);
+
+    container(contenuto)
+        .width(Fill)
+        .height(Length::Fixed(50.0))
+        .align_y(Alignment::Center)
+        .style(stile::contenitore_slate)
+        .into()
 }
 
 #[cfg(test)]

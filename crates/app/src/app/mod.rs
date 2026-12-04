@@ -157,6 +157,7 @@ pub struct Telchar {
     pub pagina_corrente: usize, // 0-based
     pub total_pages: usize,
     pub errore_pdf: Option<String>,
+    pub layout: crate::ui::layout::LayoutState,
 }
 
 impl Telchar {
@@ -220,6 +221,7 @@ impl Telchar {
                 pagina_corrente: 0,
                 total_pages: 0,
                 errore_pdf,
+                layout: crate::ui::layout::LayoutState::default(),
             },
             Task::batch([task_pdf, task_lsp]),
         )
@@ -250,6 +252,10 @@ impl Telchar {
             Message::Build(m) => self.update_build(m),
             Message::Pdf(m) => self.update_pdf(m),
             Message::Lsp(m) => self.update_lsp(m),
+            Message::Layout(msg) => {
+            self.layout.update(msg, self.mostra_outline);
+            Task::none()
+            }
         }
     }
 

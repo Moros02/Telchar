@@ -1,3 +1,4 @@
+use super::stile;
 use super::toolbar::strato_menu;
 use crate::app::{id_scroll_pdf, Message, PdfEventMsg, Telchar};
 use crate::command::Command;
@@ -83,11 +84,6 @@ fn vista_pagina<'a>(
     }
 }
 
-/// Pila continua di tutte le pagine: solo quelle nell'intervallo visibile (+ buffer) hanno
-/// un widget vero, le altre sono spazi con le stesse dimensioni.
-///
-/// Il tasto destro memorizza la posizione del mouse nel contenuto dello scrollable
-/// (`PdfEventMsg::RightClicked`) e apre il menu "Vai al sorgente".
 fn contenuto<'a>(app: &'a Telchar, layout: &PageLayout) -> Element<'a, Message> {
     let intervallo =
         layout.buffered_range(app.pdf_scroll.y, app.pdf_scroll.altezza, BUFFER_PAGINE);
@@ -133,52 +129,78 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     };
 
     let pulsanti = row![
-        // Sempre abilitato: serve proprio quando non c'e' ancora nessun PDF.
-        button("Apri PDF")
-            .padding([4, 10])
+        button(text("Apri PDF").size(12))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
             .on_press(Message::Command(Command::OpenPdf)),
-        button("<").padding([4, 10]).on_press_maybe(
-            (ha_pdf && app.pagina_corrente > 0)
-                .then_some(Message::Command(Command::PdfPrevPage))
-        ),
-        text(etichetta_pagina).size(13),
-        button(">").padding([4, 10]).on_press_maybe(
-            (ha_pdf && app.pagina_corrente + 1 < app.total_pages)
-                .then_some(Message::Command(Command::PdfNextPage))
-        ),
+        button(text("<").size(12))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
+            .on_press_maybe(
+                (ha_pdf && app.pagina_corrente > 0)
+                    .then_some(Message::Command(Command::PdfPrevPage))
+            ),
+        text(etichetta_pagina).size(12).color(stile::TESTO_CHIARO),
+        button(text(">").size(12))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
+            .on_press_maybe(
+                (ha_pdf && app.pagina_corrente + 1 < app.total_pages)
+                    .then_some(Message::Command(Command::PdfNextPage))
+            ),
         horizontal_space(),
-        button("-")
-            .padding([4, 10])
+        button(text("-").size(12))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
             .on_press_maybe(ha_pdf.then_some(Message::Command(Command::PdfZoomOut))),
-        text(etichetta_zoom(app.zoom_milli)).size(13),
-        button("+")
-            .padding([4, 10])
+        text(etichetta_zoom(app.zoom_milli))
+            .size(12)
+            .color(stile::TESTO_CHIARO),
+        button(text("+").size(12))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
             .on_press_maybe(ha_pdf.then_some(Message::Command(Command::PdfZoomIn))),
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
 
     let corpo: Element<'_, Message> = match layout {
         Some(l) if !l.is_empty() => contenuto(app, l),
-        _ => text("Nessun PDF: compila il documento con F5 oppure usa Apri PDF.")
-            .size(13)
-            .into(),
-    };
-
-    let mut pannello = column![pulsanti].spacing(6);
-    if let Some(errore) = &app.errore_pdf {
-        pannello = pannello.push(text(format!("Errore PDF: {errore}")).size(12));
-    }
-    pannello = pannello.push(corpo);
-
-    let riquadro = container(pannello)
-        .padding(4)
+        _ => container(
+            text("Nessun PDF: compila il documento con F5 oppure usa Apri PDF.")
+                .size(13)
+                .color(Color::from_rgb(0.20, 0.22, 0.24)),
+        )
         .width(Fill)
         .height(Fill)
-        .style(container::bordered_box);
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .into(),
+    };
 
-    // Traccia il mouse in coordinate del pannello: servono a posizionare il menu contestuale,
-    // mentre quelle del contenuto dello scrollable servono alla ricerca inversa.
+    // Superficie interna grigia (#A7A7A7)
+    let viewport_grigio = container(corpo)
+        .width(Fill)
+        .height(Fill)
+        .style(stile::area_pdf);
+
+    let mut pannello = column![pulsanti].spacing(6).height(Fill);
+    if let Some(errore) = &app.errore_pdf {
+        pannello = pannello.push(
+            text(format!("Errore PDF: {errore}"))
+                .size(12)
+                .color(Color::from_rgb(1.0, 0.55, 0.55)),
+        );
+    }
+    pannello = pannello.push(viewport_grigio);
+
+    // Cornice esterna da 10 px in #34454C come da specifica (`border: 10px solid #34454C`).
+    let riquadro = container(pannello)
+        .padding(10)
+        .width(Fill)
+        .height(Fill)
+        .style(stile::cornice_pdf);
+
     let base = mouse_area(riquadro).on_move(|p| Message::Pdf(PdfEventMsg::MovedPannello(p)));
 
     let mut pila = Stack::new().push(base).width(Fill).height(Fill);

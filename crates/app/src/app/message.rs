@@ -18,6 +18,7 @@ pub enum Message {
     Build(BuildEventMsg),
     Pdf(PdfEventMsg),
     Lsp(LspEventMsg),
+    Layout(crate::ui::layout::LayoutMessage),
 }
 
 #[derive(Debug, Clone)]

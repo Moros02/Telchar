@@ -1,4 +1,5 @@
 use super::completion;
+use super::stile;
 use super::toolbar::strato_menu_voci;
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::command::Command;
@@ -14,11 +15,6 @@ fn comando(c: Command) -> Option<Binding<Message>> {
     Some(Binding::Custom(Message::Command(c)))
 }
 
-/// Scorciatoie dell'editor che hanno la precedenza sui binding di iced.
-/// - `Ctrl+Spazio` apre il completamento (altrimenti inserirebbe uno spazio).
-/// - Con il popup aperto: `Su`/`Giù` scorrono, `Invio`/`Tab` confermano, `Esc` chiude.
-/// - Con l'editor a fuoco, `Esc` di iced si limita a toglierlo dal fuoco e l'evento non arriva
-///   alla subscription globale: qui lo si accompagna con la chiusura dei menu contestuali.
 fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding<Message>> {
     if premuto.status == Status::Focused {
         match &premuto.key {
@@ -36,7 +32,6 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
             }
             Key::Named(Named::Escape) => {
                 if completamento_aperto {
-                    // Chiude solo il popup: l'editor resta a fuoco.
                     return comando(Command::CloseContextMenu);
                 }
                 return Some(Binding::Sequence(vec![
@@ -50,13 +45,6 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
     Binding::from_key_press(premuto)
 }
 
-/// Editor con numeri di riga, a-capo automatico e una sola barra di scorrimento
-/// sottile. L'editor ha altezza "Shrink" (cresce con il testo) ed e' dentro uno
-/// `scrollable` insieme al gutter, cosi' i due scorrono insieme.
-///
-/// Tutto e' avvolto in un `mouse_area` che traccia il mouse e intercetta il tasto destro:
-/// il menu contestuale ("Vai al PDF", "Vai alla definizione") e il popup di completamento sono
-/// strati sopra l'editor.
 pub fn view(app: &Telchar) -> Element<'_, Message> {
     let completamento_aperto = app.completamento.is_some();
 
@@ -70,7 +58,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         let gutter = container(
             text(metriche::testo_gutter(&righe))
                 .font(Font::MONOSPACE)
-                .color(Color::from_rgb(0.45, 0.48, 0.52)),
+                .color(Color::from_rgb(0.48, 0.62, 0.72)),
         )
         .padding(Padding {
             top: metriche::PADDING_EDITOR,
@@ -86,6 +74,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             .font(Font::MONOSPACE)
             .padding(metriche::PADDING_EDITOR)
             .wrapping(Wrapping::WordOrGlyph)
+            .style(stile::stile_text_editor)
             .highlight("tex", iced::highlighter::Theme::SolarizedDark);
 
         let contenuto: Element<'_, Message> = scrollable(
