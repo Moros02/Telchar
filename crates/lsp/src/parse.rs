@@ -234,7 +234,7 @@ fn categoria(kind: Option<u64>, label: &str) -> CompletionCategory {
         Some(7) | Some(9) => CompletionCategory::Package,
         Some(13) => CompletionCategory::Environment,
         Some(12) | Some(21) => CompletionCategory::Label,
-        Some(5) => CompletionCategory::Citation,
+        Some(5) | Some(18) => CompletionCategory::Citation,
         Some(2) | Some(3) => CompletionCategory::Command,
         _ => CompletionCategory::Other,
     }
@@ -510,6 +510,15 @@ mod tests {
         assert_eq!(file.category, CompletionCategory::File);
         assert_eq!(file.insert_text, "refs.bib");
         assert!(parse_completion(&Value::Null, None).is_empty());
+    }
+
+    #[test]
+    fn categorie_dei_tipi_lsp() {
+        assert_eq!(categoria(Some(18), "rossi2020"), CompletionCategory::Citation);
+        assert_eq!(categoria(Some(5), "rossi2020"), CompletionCategory::Citation);
+        assert_eq!(categoria(Some(14), "if"), CompletionCategory::Other);
+        assert_eq!(categoria(Some(13), "figure"), CompletionCategory::Environment);
+        assert_eq!(categoria(None, "\\frac"), CompletionCategory::Command);
     }
 
     #[test]

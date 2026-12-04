@@ -15,12 +15,28 @@ fn comando(c: Command) -> Option<Binding<Message>> {
     Some(Binding::Custom(Message::Command(c)))
 }
 
+/// La barra spaziatrice puo' arrivare come `Named::Space` o come carattere `" "`.
+fn e_tasto_spazio(key: &Key) -> bool {
+    matches!(key, Key::Named(Named::Space))
+        || matches!(key, Key::Character(c) if c.as_str() == " ")
+}
+
+/// Scorciatoie dell'editor che hanno la precedenza sui binding di iced.
+/// - `Ctrl+Spazio` apre il completamento (altrimenti inserirebbe uno spazio).
+/// - Con il popup aperto: `Su`/`Giù` scorrono, `Invio`/`Tab` confermano, `Esc` chiude.
+/// - Con l'editor a fuoco, `Esc` di iced si limita a toglierlo dal fuoco e l'evento non arriva
+///   alla subscription globale: qui lo si accompagna con la chiusura dei menu contestuali.
 fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding<Message>> {
     if premuto.status == Status::Focused {
+        // Ctrl+Spazio (non AltGr, che su Windows e' Ctrl+Alt).
+        if e_tasto_spazio(&premuto.key)
+            && premuto.modifiers.command()
+            && !premuto.modifiers.shift()
+            && !premuto.modifiers.alt()
+        {
+            return comando(Command::TriggerCompletion);
+        }
         match &premuto.key {
-            Key::Named(Named::Space) if premuto.modifiers.command() => {
-                return comando(Command::TriggerCompletion);
-            }
             Key::Named(Named::ArrowDown) if completamento_aperto => {
                 return comando(Command::CompletionNext);
             }
@@ -32,6 +48,7 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
             }
             Key::Named(Named::Escape) => {
                 if completamento_aperto {
+                    // Chiude solo il popup: l'editor resta a fuoco.
                     return comando(Command::CloseContextMenu);
                 }
                 return Some(Binding::Sequence(vec![
@@ -45,6 +62,13 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
     Binding::from_key_press(premuto)
 }
 
+/// Editor con numeri di riga, a-capo automatico e una sola barra di scorrimento
+/// sottile. L'editor ha altezza "Shrink" (cresce con il testo) ed e' dentro uno
+/// `scrollable` insieme al gutter, cosi' i due scorrono insieme.
+///
+/// Tutto e' avvolto in un `mouse_area` che traccia il mouse e intercetta il tasto destro:
+/// il menu contestuale ("Vai al PDF", "Vai alla definizione") e il popup di completamento sono
+/// strati sopra l'editor.
 pub fn view(app: &Telchar) -> Element<'_, Message> {
     let completamento_aperto = app.completamento.is_some();
 
@@ -58,7 +82,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         let gutter = container(
             text(metriche::testo_gutter(&righe))
                 .font(Font::MONOSPACE)
-                .color(Color::from_rgb(0.48, 0.62, 0.72)),
+                .color(Color::from_rgb(0.48, 0.62, 0.72))
         )
         .padding(Padding {
             top: metriche::PADDING_EDITOR,
@@ -190,6 +214,30 @@ mod tests {
         assert!(matches!(invio, Some(Binding::Enter)));
         let giu = tasto_editor(tasto(Key::Named(Named::ArrowDown), Status::Focused), false);
         assert!(!e_comando(giu, Command::CompletionNext));
+    }
+
+    #[test]
+    fn ctrl_spazio_come_carattere_e_ctrl_alt_spazio() {
+        let carattere = KeyPress {
+            key: Key::Character(" ".into()),
+            modifiers: Modifiers::COMMAND,
+            text: Some(" ".into()),
+            status: Status::Focused,
+        };
+        assert!(e_comando(
+            tasto_editor(carattere, false),
+            Command::TriggerCompletion
+        ));
+        let altgr = KeyPress {
+            key: Key::Named(Named::Space),
+            modifiers: Modifiers::COMMAND | Modifiers::ALT,
+            text: Some(" ".into()),
+            status: Status::Focused,
+        };
+        assert!(!e_comando(
+            tasto_editor(altgr, false),
+            Command::TriggerCompletion
+        ));
     }
 
     #[test]

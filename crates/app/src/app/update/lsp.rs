@@ -5,7 +5,7 @@
 use crate::app::{CompletionState, LspEventMsg, Message, Telchar};
 use crate::editor::metriche;
 use iced::futures::stream::{self, Stream};
-use iced::widget::text_editor::{Action, Edit};
+use iced::widget::text_editor::{Action, Edit, Motion};
 use iced::{Point, Task};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,8 +24,11 @@ const MAX_RIAVVII: u8 = 3;
 /// Larghezza assunta per l'editor finche' lo `scrollable` non ha notificato la sua area.
 const LARGHEZZA_PREDEFINITA: f32 = 800.0;
 
-/// Comandi dopo i quali `{` apre il completamento (chiavi, label, file).
-const COMANDI_CON_ARGOMENTO: [&str; 22] = [
+/// Comandi dopo i quali `{` apre il completamento (ambienti, chiavi, label, file, pacchetti).
+/// `\label` non c'e' di proposito: si scrive un nome nuovo, non se ne sceglie uno esistente.
+const COMANDI_CON_ARGOMENTO: &[&str] = &[
+    "begin",
+    "end",
     "cite",
     "citep",
     "citet",
@@ -47,8 +50,78 @@ const COMANDI_CON_ARGOMENTO: [&str; 22] = [
     "include",
     "includegraphics",
     "usepackage",
+    "documentclass",
     "bibliography",
+    "bibliographystyle",
+    "pagestyle",
+    "thispagestyle",
 ];
+
+/// Comandi che richiedono un argomento `{}` inserito automaticamente all'accettazione.
+const COMANDI_UN_ARGOMENTO: &[&str] = &[
+    "section",
+    "subsection",
+    "subsubsection",
+    "chapter",
+    "part",
+    "paragraph",
+    "subparagraph",
+    "begin",
+    "end",
+    "textbf",
+    "textit",
+    "emph",
+    "underline",
+    "texttt",
+    "textsc",
+    "textrm",
+    "textsf",
+    "text",
+    "mathrm",
+    "mathbf",
+    "mathit",
+    "mathcal",
+    "mathbb",
+    "mathfrak",
+    "sqrt",
+    "cite",
+    "citep",
+    "citet",
+    "parencite",
+    "textcite",
+    "autocite",
+    "ref",
+    "eqref",
+    "pageref",
+    "autoref",
+    "cref",
+    "Cref",
+    "label",
+    "caption",
+    "footnote",
+    "usepackage",
+    "documentclass",
+];
+
+/// Comandi che richiedono due argomenti `{}{}` inseriti automaticamente all'accettazione.
+const COMANDI_DUE_ARGOMENTI: &[&str] = &[
+    "frac",
+    "dfrac",
+    "tfrac",
+    "binom",
+    "href",
+    "newcommand",
+    "renewcommand",
+];
+
+/// Percorso usato presso texlab per un buffer nuovo non ancora salvato, cosi' il completamento
+/// funziona dal primo istante. Sta in una cartella dedicata (non direttamente in `temp`) perche'
+/// la sua cartella diventa il `rootUri` e texlab la scansiona.
+fn percorso_senza_titolo() -> PathBuf {
+    let cartella = std::env::temp_dir().join("telchar_senza_titolo");
+    let _ = std::fs::create_dir_all(&cartella);
+    cartella.join("senza_titolo.tex")
+}
 
 fn flusso_eventi(rx: EventReceiver) -> impl Stream<Item = LspEvent> {
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) })
@@ -104,7 +177,7 @@ fn prefisso_valido(prefisso: &str) -> bool {
 }
 
 /// `prima` e' la riga fino al `{` escluso: apre il completamento se termina con `\cite`, `\ref`,
-/// `\input`... (anche con argomenti opzionali `[...]` o asterisco).
+/// `\begin`, `\input`... (anche con argomenti opzionali `[...]` o asterisco).
 fn trigger_dopo_graffa(prima: &str) -> bool {
     let mut p = prima;
     while p.ends_with(']') {
@@ -117,6 +190,92 @@ fn trigger_dopo_graffa(prima: &str) -> bool {
     COMANDI_CON_ARGOMENTO
         .iter()
         .any(|c| p.ends_with(&format!("\\{c}")))
+}
+
+/// `true` se il cursore si trova dentro un comando (`\sec...`) oppure dentro l'argomento `{...}`
+/// di un comando riconosciuto (`\cite{ros...`, `\begin{fig...`, `\ref{eq...`), utile per
+/// riattivare il completamento quando si torna indietro su un comando gia' scritto.
+fn contesto_completamento_attivo(linea: &str, col: usize) -> bool {
+    let prima = prima_del_cursore(linea, col);
+    let inizio = inizio_token(linea, col);
+    let token = &prima[inizio..];
+    if token.starts_with('\\') && token.len() > 1 {
+        return true;
+    }
+    match prima[..inizio].strip_suffix('{') {
+        Some(senza_graffa) => trigger_dopo_graffa(senza_graffa),
+        None => false,
+    }
+}
+
+/// `true` se subito prima di `da_col` c'e' `\cmd{` con `cmd` tra i comandi con argomento
+/// completabile (es. `\begin{`, `\cite{`).
+fn dentro_argomento_graffa(linea: &str, da_col: usize) -> bool {
+    match prima_del_cursore(linea, da_col).strip_suffix('{') {
+        Some(senza_graffa) => trigger_dopo_graffa(senza_graffa),
+        None => false,
+    }
+}
+
+/// Dopo il cursore c'e' gia' la `}` che chiude l'argomento? Si salta quanto resta del token e le
+/// eventuali altre chiavi separate da virgola (`\cite{ro|, b}` e' gia' chiuso).
+fn graffa_gia_chiusa(dopo: &str) -> bool {
+    dopo.trim_start_matches(|c: char| e_carattere_token(c) || c == ',' || c == ' ')
+        .starts_with('}')
+}
+
+/// Testo finale da inserire, di quanti caratteri portare il cursore a sinistra dopo l'incolla
+/// (per metterlo dentro le graffe) e se conviene riaprire subito il completamento
+/// (`\begin{|}` -> ambienti, `\cite{|}` -> chiavi). Non duplica graffe o backslash gia' presenti.
+fn prepara_inserimento(
+    candidato: &CompletionCandidate,
+    linea: &str,
+    da_col: usize,
+    col_cursore: usize,
+) -> (String, usize, bool) {
+    let mut testo = candidato.insert_text.clone();
+    let prima_di_da = prima_del_cursore(linea, da_col);
+    let parte_da_backslash = linea
+        .get(da_col..)
+        .is_some_and(|resto| resto.starts_with('\\'));
+
+    if candidato.category == CompletionCategory::Command {
+        if prima_di_da.ends_with('\\') && testo.starts_with('\\') {
+            // L'intervallo del server parte dopo il backslash gia' digitato.
+            testo = testo.trim_start_matches('\\').to_string();
+        } else if parte_da_backslash && !testo.starts_with('\\') {
+            testo.insert(0, '\\');
+        }
+    }
+
+    let dopo_cursore = linea.get(col_cursore..).unwrap_or("");
+
+    // Dentro `\begin{...}`, `\cite{...}`: si chiude la `}` solo se manca.
+    if dentro_argomento_graffa(linea, da_col) {
+        if !testo.ends_with('}') && !graffa_gia_chiusa(dopo_cursore) {
+            testo.push('}');
+        }
+        return (testo, 0, false);
+    }
+
+    // Comando fuori da graffe, senza `{` gia' presente: si inseriscono gli argomenti.
+    if candidato.category == CompletionCategory::Command
+        && !testo.contains('{')
+        && !dopo_cursore.starts_with('{')
+    {
+        let base = testo.trim_start_matches('\\').to_string();
+        if COMANDI_DUE_ARGOMENTI.contains(&base.as_str()) {
+            testo.push_str("{}{}");
+            return (testo, 3, false);
+        }
+        if COMANDI_UN_ARGOMENTO.contains(&base.as_str()) {
+            let riapri = COMANDI_CON_ARGOMENTO.contains(&base.as_str());
+            testo.push_str("{}");
+            return (testo, 1, riapri);
+        }
+    }
+
+    (testo, 0, false)
 }
 
 impl Telchar {
@@ -133,6 +292,22 @@ impl Telchar {
         if let Some(client) = &self.lsp {
             client.send(richiesta);
         }
+    }
+
+    /// Garantisce che esista un documento aperto presso texlab anche se il file non e' ancora
+    /// stato salvato (percorso temporaneo fino al primo salvataggio).
+    fn assicura_doc_lsp(&mut self) -> Option<PathBuf> {
+        if let Some(path) = &self.lsp_doc {
+            return Some(path.clone());
+        }
+        self.lsp.as_ref()?;
+        let path = self
+            .file_corrente
+            .clone()
+            .unwrap_or_else(percorso_senza_titolo);
+        let testo = self.contenuto.text();
+        self.lsp_apri_documento(path.clone(), testo);
+        Some(path)
     }
 
     pub(crate) fn update_lsp(&mut self, messaggio: LspEventMsg) -> Task<Message> {
@@ -185,6 +360,13 @@ impl Telchar {
                     return Task::none();
                 }
                 match targets.into_iter().next() {
+                    // Buffer senza nome: la destinazione e' il file temporaneo, non esiste su disco.
+                    Some(d)
+                        if self.file_corrente.is_none()
+                            && self.lsp_doc.as_deref() == Some(d.file.as_path()) =>
+                    {
+                        self.vai_a_riga(d.line)
+                    }
                     Some(destinazione) => self.vai_a_sorgente(destinazione),
                     None => {
                         self.stato = "Nessuna definizione trovata".into();
@@ -196,7 +378,8 @@ impl Telchar {
                 self.lsp = None;
                 if restart && self.lsp_riavvii < MAX_RIAVVII {
                     self.lsp_riavvii += 1;
-                    self.lsp_stato = format!("LSP: {server} riavviato ({}/{MAX_RIAVVII})", self.lsp_riavvii);
+                    self.lsp_stato =
+                        format!("LSP: {server} riavviato ({}/{MAX_RIAVVII})", self.lsp_riavvii);
                     let (client, task) = Self::avvia_lsp();
                     self.lsp = client;
                     // Il nuovo server non conosce il documento: lo si riapre.
@@ -245,7 +428,7 @@ impl Telchar {
 
     /// Segna il documento come modificato e programma l'invio di `didChange` dopo il debounce.
     pub(crate) fn lsp_programma_debounce(&mut self) -> Task<Message> {
-        if self.lsp_doc.is_none() {
+        if self.assicura_doc_lsp().is_none() {
             return Task::none();
         }
         self.lsp_sporco = true;
@@ -322,12 +505,19 @@ impl Telchar {
     /// Ricostruisce la vista unificata: errori della build per primi, poi gli avvisi live.
     pub(crate) fn ricalcola_diagnostiche(&mut self) {
         let base = self.cartella_base();
+        // Buffer senza nome: l'unico documento aperto e' il file temporaneo, quindi le voci
+        // restano senza file (e cliccabili) invece di mostrare il percorso temporaneo.
+        let senza_titolo = self.file_corrente.is_none();
         let mut live: Vec<Diagnostic> = Vec::new();
         for (path, diagnostiche) in &self.lsp_diagnostics {
             let relativo = relativo_a(base.as_deref(), path);
             for d in diagnostiche {
                 let mut d = d.clone();
-                d.file = Some(relativo.clone());
+                d.file = if senza_titolo {
+                    None
+                } else {
+                    Some(relativo.clone())
+                };
                 live.push(d);
             }
         }
@@ -338,14 +528,13 @@ impl Telchar {
 
     pub(crate) fn vai_a_definizione(&mut self) -> Task<Message> {
         self.chiudi_menu();
-        let Some(path) = self.lsp_doc.clone() else {
-            self.stato = "Definizione: salva il file prima".into();
-            return Task::none();
-        };
         if self.lsp.is_none() {
             self.stato = "Definizione: LSP non disponibile".into();
             return Task::none();
         }
+        let Some(path) = self.assicura_doc_lsp() else {
+            return Task::none();
+        };
         self.lsp_flush();
         self.lsp_next_req += 1;
         self.lsp_req_definizione = self.lsp_next_req;
@@ -405,18 +594,19 @@ impl Telchar {
     /// Chiede i candidati al cursore. `esplicito` = richiesto dall'utente (Ctrl+Spazio): in caso
     /// di impossibilita' lo dice nella barra di stato.
     pub(crate) fn richiedi_completamento(&mut self, esplicito: bool) {
-        let Some(path) = self.lsp_doc.clone() else {
-            if esplicito {
-                self.stato = "Completamento: salva il file prima".into();
-            }
-            return;
-        };
+        self.richiedi_completamento_con_trigger(esplicito, None);
+    }
+
+    fn richiedi_completamento_con_trigger(&mut self, esplicito: bool, trigger_char: Option<char>) {
         if self.lsp.is_none() {
             if esplicito {
-                self.stato = "Completamento: LSP non disponibile".into();
+                self.stato = "Completamento: texlab non disponibile".into();
             }
             return;
         }
+        let Some(path) = self.assicura_doc_lsp() else {
+            return;
+        };
         // Il server deve vedere il testo aggiornato prima della richiesta (stesso canale: ordine garantito).
         self.lsp_flush();
         self.lsp_next_req += 1;
@@ -429,6 +619,7 @@ impl Telchar {
                 line: riga,
                 column: colonna,
             },
+            trigger_char,
         });
     }
 
@@ -445,7 +636,8 @@ impl Telchar {
         let da_colonna = candidati
             .iter()
             .find_map(|c| c.replace_from)
-            .unwrap_or_else(|| inizio_token(&linea, colonna));
+            .unwrap_or_else(|| inizio_token(&linea, colonna))
+            .min(colonna);
         let Some(prefisso) = linea
             .get(da_colonna..colonna)
             .filter(|p| prefisso_valido(p))
@@ -466,20 +658,27 @@ impl Telchar {
         });
     }
 
-    /// Dopo ogni azione dell'editor: aggiorna/chiude il popup aperto e apre quello automatico
-    /// su `\` e su `{` dopo `\cite`, `\ref`, `\input`...
+    /// Dopo ogni azione dell'editor: aggiorna/chiude il popup aperto, apre quello automatico
+    /// su `\` e su `{` dopo `\cite`, `\ref`, `\begin`, `\input`..., e lo riattiva se si
+    /// continua a digitare dentro un comando gia' esistente.
     pub(crate) fn completamento_dopo_azione(&mut self, inserito: Option<char>) {
         if self.completamento.is_some() {
             self.completamento_aggiorna();
         }
         match inserito {
-            Some('\\') => self.richiedi_completamento(false),
+            Some('\\') => self.richiedi_completamento_con_trigger(false, Some('\\')),
             Some('{') => {
                 let (_, colonna, linea) = self.linea_cursore();
                 let prima = prima_del_cursore(&linea, colonna);
                 let prima = prima.strip_suffix('{').unwrap_or(prima);
                 if trigger_dopo_graffa(prima) {
-                    self.richiedi_completamento(false);
+                    self.richiedi_completamento_con_trigger(false, Some('{'));
+                }
+            }
+            Some(c) if e_carattere_token(c) && self.completamento.is_none() => {
+                let (_, colonna, linea) = self.linea_cursore();
+                if contesto_completamento_attivo(&linea, colonna) {
+                    self.richiedi_completamento_con_trigger(false, None);
                 }
             }
             _ => {}
@@ -520,15 +719,16 @@ impl Telchar {
         }
     }
 
+    /// Clic su una voce del popup: le voci usano `mouse_area` e non tolgono il fuoco all'editor.
     pub(crate) fn completamento_seleziona(&mut self, posizione: usize) -> Task<Message> {
         if let Some(c) = self.completamento.as_mut() {
             c.selezione = posizione.min(c.visibili.len().saturating_sub(1));
         }
-        // Il clic sul popup toglie il fuoco all'editor: lo si riporta (come in `vai_a_riga`).
-        Task::batch([self.completamento_accetta(), iced::widget::focus_next()])
+        self.completamento_accetta()
     }
 
-    /// Sostituisce il testo digitato con il candidato selezionato.
+    /// Sostituisce il testo digitato con il candidato selezionato, inserendo eventuali `{}`
+    /// e posizionando il cursore all'interno dell'argomento.
     pub(crate) fn completamento_accetta(&mut self) -> Task<Message> {
         let Some(stato) = self.completamento.take() else {
             return Task::none();
@@ -537,36 +737,39 @@ impl Telchar {
             .visibili
             .get(stato.selezione)
             .and_then(|&i| stato.candidati.get(i))
+            .cloned()
         else {
             return Task::none();
         };
         let (riga, colonna, linea) = self.linea_cursore();
-        if riga != stato.riga || colonna < stato.da_colonna {
+        let mut da_col = candidato
+            .replace_from
+            .unwrap_or(stato.da_colonna)
+            .min(colonna);
+        while !linea.is_char_boundary(da_col) {
+            da_col -= 1;
+        }
+        if riga != stato.riga {
             return Task::none();
         }
-        let digitato = linea.get(stato.da_colonna..colonna).unwrap_or("");
+        let digitato = linea.get(da_col..colonna).unwrap_or("");
         let da_cancellare = digitato.chars().count();
-
-        let mut testo = candidato.insert_text.clone();
-        // Ripiego senza intervallo del server: se il token inizia con `\` il comando lo mantiene.
-        let parte_da_backslash = linea
-            .get(stato.da_colonna..)
-            .is_some_and(|resto| resto.starts_with('\\'));
-        if candidato.replace_from.is_none()
-            && candidato.category == CompletionCategory::Command
-            && parte_da_backslash
-            && !testo.starts_with('\\')
-        {
-            testo.insert(0, '\\');
-        }
+        let (testo, sposta_sx, riapri) = prepara_inserimento(&candidato, &linea, da_col, colonna);
 
         for _ in 0..da_cancellare {
             self.contenuto.perform(Action::Edit(Edit::Backspace));
         }
         self.contenuto
             .perform(Action::Edit(Edit::Paste(Arc::new(testo))));
+        for _ in 0..sposta_sx {
+            self.contenuto.perform(Action::Move(Motion::Left));
+        }
         self.modificato = true;
         let debounce = self.lsp_programma_debounce();
+        if riapri && sposta_sx > 0 {
+            // `\begin{|}` -> ambienti, `\cite{|}` -> chiavi.
+            self.richiedi_completamento_con_trigger(false, Some('{'));
+        }
         Task::batch([self.segui_cursore(), debounce])
     }
 }
@@ -574,6 +777,20 @@ impl Telchar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cand(label: &str, insert: &str, category: CompletionCategory) -> CompletionCandidate {
+        CompletionCandidate {
+            label: label.to_string(),
+            insert_text: insert.to_string(),
+            detail: None,
+            category,
+            replace_from: None,
+        }
+    }
+
+    fn comando(nome: &str) -> CompletionCandidate {
+        cand(nome, nome, CompletionCategory::Command)
+    }
 
     #[test]
     fn percorso_relativo_alla_base() {
@@ -623,6 +840,8 @@ mod tests {
         assert!(trigger_dopo_graffa("\\ref"));
         assert!(trigger_dopo_graffa("\\eqref"));
         assert!(trigger_dopo_graffa("\\input"));
+        assert!(trigger_dopo_graffa("\\begin"));
+        assert!(trigger_dopo_graffa("\\end"));
         assert!(trigger_dopo_graffa("\\cite[p.~3]"));
         assert!(trigger_dopo_graffa("\\cite[a][b]"));
         assert!(trigger_dopo_graffa("\\cite*"));
@@ -633,8 +852,10 @@ mod tests {
     fn graffa_dopo_altri_comandi_non_apre() {
         assert!(!trigger_dopo_graffa("\\textbf"));
         assert!(!trigger_dopo_graffa("\\section"));
+        assert!(!trigger_dopo_graffa("\\label"));
         assert!(!trigger_dopo_graffa("cite"));
         assert!(!trigger_dopo_graffa("\\citex"));
+        assert!(!trigger_dopo_graffa("\\blend"));
         assert!(!trigger_dopo_graffa("]"));
         assert!(!trigger_dopo_graffa(""));
     }
@@ -644,5 +865,99 @@ mod tests {
         assert_eq!(prima_del_cursore("aèb", 2), "a");
         assert_eq!(prima_del_cursore("aèb", 3), "aè");
         assert_eq!(prima_del_cursore("ab", 99), "ab");
+    }
+
+    #[test]
+    fn contesto_attivo_su_comandi_e_argomenti() {
+        assert!(contesto_completamento_attivo("\\sec", 4));
+        assert!(contesto_completamento_attivo("testo \\textb", 12));
+        assert!(contesto_completamento_attivo("\\begin{fig", 10));
+        assert!(contesto_completamento_attivo("\\cite{ros", 9));
+        assert!(!contesto_completamento_attivo("\\", 1));
+        assert!(!contesto_completamento_attivo("testo", 5));
+        assert!(!contesto_completamento_attivo("\\textbf{ab", 10));
+        assert!(!contesto_completamento_attivo("\\cite{a,ro", 10));
+    }
+
+    #[test]
+    fn argomento_gia_chiuso_dopo_il_cursore() {
+        assert!(graffa_gia_chiusa("}"));
+        assert!(graffa_gia_chiusa("zi}"));
+        assert!(graffa_gia_chiusa(", altra}"));
+        assert!(!graffa_gia_chiusa(""));
+        assert!(!graffa_gia_chiusa(" testo"));
+        assert!(!graffa_gia_chiusa("\\textbf{x}"));
+    }
+
+    #[test]
+    fn inserimento_comando_con_un_argomento() {
+        let c = comando("section");
+        let (t, sx, riapri) = prepara_inserimento(&c, "\\sec", 0, 4);
+        assert_eq!((t.as_str(), sx, riapri), ("\\section{}", 1, false));
+    }
+
+    #[test]
+    fn inserimento_comando_con_due_argomenti() {
+        let c = comando("frac");
+        let (t, sx, _) = prepara_inserimento(&c, "x = \\fr", 4, 7);
+        assert_eq!((t.as_str(), sx), ("\\frac{}{}", 3));
+    }
+
+    #[test]
+    fn inserimento_begin_riapre_gli_ambienti() {
+        let c = comando("begin");
+        let (t, sx, riapri) = prepara_inserimento(&c, "\\beg", 0, 4);
+        assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
+    }
+
+    #[test]
+    fn inserimento_comando_senza_argomenti_noti() {
+        let (t, sx, riapri) = prepara_inserimento(&comando("alpha"), "\\al", 0, 3);
+        assert_eq!((t.as_str(), sx, riapri), ("\\alpha", 0, false));
+    }
+
+    #[test]
+    fn inserimento_non_duplica_la_graffa_aperta() {
+        let (t, sx, _) = prepara_inserimento(&comando("section"), "\\sec{x}", 0, 4);
+        assert_eq!((t.as_str(), sx), ("\\section", 0));
+    }
+
+    #[test]
+    fn inserimento_non_duplica_il_backslash() {
+        // L'intervallo del server parte dopo il `\` gia' digitato e il testo lo riporta.
+        let c = cand("\\section", "\\section", CompletionCategory::Command);
+        let (t, sx, _) = prepara_inserimento(&c, "\\sec", 1, 4);
+        assert_eq!((t.as_str(), sx), ("section{}", 1));
+        // Intervallo dal backslash e testo senza: lo si rimette.
+        let (t, _, _) = prepara_inserimento(&comando("alpha"), "\\al", 0, 3);
+        assert_eq!(t, "\\alpha");
+    }
+
+    #[test]
+    fn inserimento_chiave_chiude_la_graffa_solo_se_manca() {
+        let chiave = cand("rossi2020", "rossi2020", CompletionCategory::Citation);
+        let (t, sx, _) = prepara_inserimento(&chiave, "\\cite{ros", 6, 9);
+        assert_eq!((t.as_str(), sx), ("rossi2020}", 0));
+        let (t, _, _) = prepara_inserimento(&chiave, "\\cite{ros}", 6, 9);
+        assert_eq!(t, "rossi2020");
+        let (t, _, _) = prepara_inserimento(&chiave, "\\cite{ro, b}", 6, 8);
+        assert_eq!(t, "rossi2020");
+    }
+
+    #[test]
+    fn inserimento_ambiente_dentro_begin() {
+        let amb = cand("figure", "figure", CompletionCategory::Environment);
+        let (t, sx, _) = prepara_inserimento(&amb, "\\begin{fi", 7, 9);
+        assert_eq!((t.as_str(), sx), ("figure}", 0));
+        // Dopo `\begin{}` con cursore dentro, la `}` esiste gia'.
+        let (t, _, _) = prepara_inserimento(&amb, "\\begin{fi}", 7, 9);
+        assert_eq!(t, "figure");
+    }
+
+    #[test]
+    fn percorso_del_buffer_senza_nome() {
+        let p = percorso_senza_titolo();
+        assert!(p.ends_with("senza_titolo.tex"));
+        assert!(p.parent().is_some_and(Path::is_dir));
     }
 }

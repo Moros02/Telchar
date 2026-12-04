@@ -1,6 +1,8 @@
 //! Candidati di autocompletamento, indipendenti dal protocollo LSP.
 //! Le colonne sono 0-based, in byte dentro la riga (CONTRACTS.md §1).
 
+use std::cmp::Reverse;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompletionCategory {
     Command,
@@ -44,35 +46,273 @@ fn normalizza(s: &str) -> String {
     s.trim_start_matches('\\').to_lowercase()
 }
 
-impl CompletionCandidate {
-    /// `Some(0)` se l'etichetta inizia con `prefix`, `Some(1)` se lo contiene, `None` altrimenti.
-    /// Maiuscole e backslash iniziale sono ignorati. Prefisso vuoto: tutto combacia.
-    pub fn match_rank(&self, prefix: &str) -> Option<u8> {
-        let p = normalizza(prefix);
-        if p.is_empty() {
-            return Some(0);
-        }
-        let l = normalizza(&self.label);
-        if l.starts_with(&p) {
-            Some(0)
-        } else if l.contains(&p) {
-            Some(1)
-        } else {
-            None
+/// Nome base del comando senza `\` iniziale e senza eventuali argomenti (`\section{...}` -> `section`).
+fn nome_base_comando(label: &str) -> &str {
+    let senza_slash = label.trim_start_matches('\\');
+    let fine = senza_slash
+        .find(|c: char| matches!(c, '{' | '[' | '*' | ' '))
+        .unwrap_or(senza_slash.len());
+    &senza_slash[..fine]
+}
+
+/// `true` se e' una macro interna TeX/LaTeX contenente `@` (es. `\@M`, `\@ifnextchar`, `\@@input`).
+pub fn is_internal_tex_macro(label: &str) -> bool {
+    label.contains('@')
+}
+
+/// Le macro interne si nascondono solo tra comandi e voci generiche: una chiave
+/// bibliografica come `rossi@2020` o un percorso restano sempre visibili.
+fn e_macro_interna(c: &CompletionCandidate) -> bool {
+    matches!(
+        c.category,
+        CompletionCategory::Command | CompletionCategory::Other
+    ) && is_internal_tex_macro(&c.label)
+}
+
+const COMANDI_FONDAMENTALI: &[&str] = &[
+    "section",
+    "subsection",
+    "subsubsection",
+    "chapter",
+    "part",
+    "paragraph",
+    "begin",
+    "end",
+    "textbf",
+    "textit",
+    "emph",
+    "underline",
+    "texttt",
+    "textsc",
+    "textrm",
+    "textsf",
+    "frac",
+    "dfrac",
+    "tfrac",
+    "sqrt",
+    "sum",
+    "int",
+    "prod",
+    "lim",
+    "cite",
+    "citep",
+    "citet",
+    "parencite",
+    "textcite",
+    "autocite",
+    "ref",
+    "eqref",
+    "pageref",
+    "autoref",
+    "cref",
+    "Cref",
+    "label",
+    "caption",
+    "centering",
+    "includegraphics",
+    "item",
+    "usepackage",
+    "documentclass",
+    "title",
+    "author",
+    "date",
+    "maketitle",
+    "tableofcontents",
+    "input",
+    "include",
+    "bibliography",
+    "bibliographystyle",
+    "footnote",
+    "href",
+    "url",
+    "newcommand",
+    "renewcommand",
+    "DeclareMathOperator",
+    "mathbb",
+    "mathcal",
+    "mathrm",
+    "mathbf",
+    "mathit",
+    "text",
+];
+
+const COMANDI_COMUNI: &[&str] = &[
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "varepsilon",
+    "zeta",
+    "eta",
+    "theta",
+    "vartheta",
+    "iota",
+    "kappa",
+    "lambda",
+    "mu",
+    "nu",
+    "xi",
+    "pi",
+    "rho",
+    "sigma",
+    "tau",
+    "upsilon",
+    "phi",
+    "varphi",
+    "chi",
+    "psi",
+    "omega",
+    "Gamma",
+    "Delta",
+    "Theta",
+    "Lambda",
+    "Xi",
+    "Pi",
+    "Sigma",
+    "Upsilon",
+    "Phi",
+    "Psi",
+    "Omega",
+    "infty",
+    "partial",
+    "nabla",
+    "cdot",
+    "cdots",
+    "ldots",
+    "vdots",
+    "ddots",
+    "times",
+    "div",
+    "pm",
+    "mp",
+    "leq",
+    "geq",
+    "neq",
+    "approx",
+    "equiv",
+    "sim",
+    "simeq",
+    "propto",
+    "subset",
+    "subseteq",
+    "supset",
+    "supseteq",
+    "in",
+    "notin",
+    "cup",
+    "cap",
+    "setminus",
+    "emptyset",
+    "forall",
+    "exists",
+    "neg",
+    "land",
+    "lor",
+    "implies",
+    "iff",
+    "to",
+    "rightarrow",
+    "leftarrow",
+    "Rightarrow",
+    "Leftarrow",
+    "Leftrightarrow",
+    "mapsto",
+    "hat",
+    "bar",
+    "vec",
+    "tilde",
+    "dot",
+    "ddot",
+    "overline",
+    "widehat",
+    "widetilde",
+    "left",
+    "right",
+    "bigl",
+    "bigr",
+    "Bigl",
+    "Bigr",
+    "hline",
+    "multicolumn",
+    "multirow",
+    "quad",
+    "qquad",
+    "hspace",
+    "vspace",
+    "newpage",
+    "clearpage",
+    "noindent",
+    "par",
+    "newline",
+];
+
+/// Punteggio di rilevanza per portare in cima i comandi e gli elementi contestuali utili
+/// rispetto alle migliaia di primitive interne restituite da texlab.
+pub fn relevance_score(candidate: &CompletionCandidate) -> u32 {
+    if e_macro_interna(candidate) {
+        return 5;
+    }
+    match candidate.category {
+        CompletionCategory::Citation
+        | CompletionCategory::Label
+        | CompletionCategory::Environment
+        | CompletionCategory::File
+        | CompletionCategory::Package => 100,
+        CompletionCategory::Command | CompletionCategory::Other => {
+            let base = nome_base_comando(&candidate.label);
+            if COMANDI_FONDAMENTALI.contains(&base) {
+                90
+            } else if COMANDI_COMUNI.contains(&base) {
+                75
+            } else {
+                50
+            }
         }
     }
 }
 
-/// Indici dei candidati che combaciano con `prefix`: prima i prefissi, poi le sottostringhe;
-/// a parita' si mantiene l'ordine del server.
+/// Rank di un'etichetta gia' normalizzata rispetto a un prefisso gia' normalizzato.
+fn rank_normalizzato(etichetta: &str, prefisso: &str) -> Option<u8> {
+    if prefisso.is_empty() || etichetta.starts_with(prefisso) {
+        Some(0)
+    } else if etichetta.contains(prefisso) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+impl CompletionCandidate {
+    /// `Some(0)` se l'etichetta inizia con `prefix`, `Some(1)` se lo contiene, `None` altrimenti.
+    /// Maiuscole e backslash iniziale sono ignorati. Prefisso vuoto: tutto combacia.
+    pub fn match_rank(&self, prefix: &str) -> Option<u8> {
+        rank_normalizzato(&normalizza(&self.label), &normalizza(prefix))
+    }
+}
+
+/// Indici dei candidati che combaciano con `prefix`, ordinati per:
+/// 1. qualita' del match (prima chi inizia con `prefix`, poi chi lo contiene);
+/// 2. rilevanza (comandi comuni ed elementi contestuali prima delle primitive oscure);
+/// 3. lunghezza del nome (`\section` prima di `\sectionmark`);
+/// 4. ordine originale del server (stabile).
+///
+/// Le macro interne con `@` sono nascoste a meno che `prefix` non contenga `@`.
 pub fn filter_candidates(candidates: &[CompletionCandidate], prefix: &str) -> Vec<usize> {
-    let mut trovati: Vec<(u8, usize)> = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| c.match_rank(prefix).map(|r| (r, i)))
-        .collect();
-    trovati.sort_by_key(|(rank, _)| *rank);
-    trovati.into_iter().map(|(_, i)| i).collect()
+    let mostra_interne = prefix.contains('@');
+    let p = normalizza(prefix);
+    let mut trovati: Vec<(u8, Reverse<u32>, usize, usize)> = Vec::new();
+    for (i, c) in candidates.iter().enumerate() {
+        if !mostra_interne && e_macro_interna(c) {
+            continue;
+        }
+        let l = normalizza(&c.label);
+        if let Some(rank) = rank_normalizzato(&l, &p) {
+            trovati.push((rank, Reverse(relevance_score(c)), l.len(), i));
+        }
+    }
+    trovati.sort();
+    trovati.into_iter().map(|(_, _, _, i)| i).collect()
 }
 
 #[cfg(test)]
@@ -86,6 +326,13 @@ mod tests {
             detail: None,
             category: CompletionCategory::Command,
             replace_from: None,
+        }
+    }
+
+    fn con_categoria(label: &str, category: CompletionCategory) -> CompletionCandidate {
+        CompletionCandidate {
+            category,
+            ..c(label)
         }
     }
 
@@ -108,9 +355,60 @@ mod tests {
     }
 
     #[test]
-    fn filtro_ordina_prima_i_prefissi_in_modo_stabile() {
-        let tutti = vec![c("subsection"), c("section"), c("label"), c("sectionmark")];
-        assert_eq!(filter_candidates(&tutti, "sec"), vec![1, 3, 0]);
+    fn filtro_ordina_prima_i_prefissi_e_i_comandi_comuni() {
+        let tutti = vec![c("subsection"), c("sectionmark"), c("label"), c("section")];
+        assert_eq!(filter_candidates(&tutti, "sec"), vec![3, 1, 0]);
+    }
+
+    #[test]
+    fn macro_interne_con_chiocciola_nascoste_di_default() {
+        let tutti = vec![c("@M"), c("@@input"), c("alpha"), c("above")];
+        assert_eq!(filter_candidates(&tutti, "\\"), vec![2, 3]);
+        assert_eq!(filter_candidates(&tutti, "\\@"), vec![0, 1]);
+    }
+
+    #[test]
+    fn chiavi_con_chiocciola_non_sono_macro_interne() {
+        let tutti = vec![
+            con_categoria("rossi@2020", CompletionCategory::Citation),
+            c("@M"),
+        ];
+        assert_eq!(filter_candidates(&tutti, ""), vec![0]);
+        assert_eq!(relevance_score(&tutti[0]), 100);
+        assert_eq!(relevance_score(&tutti[1]), 5);
+    }
+
+    #[test]
+    fn comandi_fondamentali_battono_primitive_alfabetiche() {
+        let tutti = vec![
+            c("abovedisplayshortskip"),
+            c("above"),
+            c("begin"),
+            c("section"),
+            c("frac"),
+        ];
+        let ord = filter_candidates(&tutti, "\\");
+        let nomi: Vec<&str> = ord.iter().map(|&i| tutti[i].label.as_str()).collect();
+        assert_eq!(
+            nomi,
+            vec!["frac", "begin", "section", "above", "abovedisplayshortskip"]
+        );
+    }
+
+    #[test]
+    fn elementi_contestuali_in_cima() {
+        let tutti = vec![
+            c("section"),
+            con_categoria("fig:a", CompletionCategory::Label),
+        ];
+        assert_eq!(filter_candidates(&tutti, ""), vec![1, 0]);
+    }
+
+    #[test]
+    fn nome_base_senza_argomenti() {
+        assert_eq!(nome_base_comando("\\section{}"), "section");
+        assert_eq!(nome_base_comando("textbf[opt]"), "textbf");
+        assert_eq!(nome_base_comando("\\frac"), "frac");
     }
 
     #[test]

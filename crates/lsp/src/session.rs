@@ -21,6 +21,15 @@ const TIMEOUT_INIT: Duration = Duration::from_secs(30);
 const TIMEOUT_RICHIESTA: Duration = Duration::from_secs(10);
 const TIMEOUT_SPEGNIMENTO: Duration = Duration::from_secs(3);
 
+/// `CompletionContext` LSP: `triggerKind = 2` (TriggerCharacter) quando il completamento e'
+/// aperto da `\\` o `{`, `triggerKind = 1` (Invoked) quando richiesto a mano o digitando.
+pub fn completion_context_json(trigger_char: Option<char>) -> Value {
+    match trigger_char {
+        Some(ch) => json!({ "triggerKind": 2, "triggerCharacter": ch.to_string() }),
+        None => json!({ "triggerKind": 1 }),
+    }
+}
+
 /// `languageId` per `didOpen`.
 pub fn language_id(path: &Path) -> &'static str {
     match path
@@ -146,8 +155,14 @@ impl Session {
             } => self.did_change(&path, version, changes),
             LspRequest::DidSave { path } => self.did_save(&path),
             LspRequest::DidClose { path } => self.did_close(&path),
-            LspRequest::Completion { req_id, path, at } => {
-                self.richiedi_completamento(req_id, &path, at).await
+            LspRequest::Completion {
+                req_id,
+                path,
+                at,
+                trigger_char,
+            } => {
+                self.richiedi_completamento(req_id, &path, at, trigger_char)
+                    .await
             }
             LspRequest::Definition { req_id, path, at } => {
                 self.richiedi_definizione(req_id, &path, at).await
@@ -249,7 +264,13 @@ impl Session {
         });
     }
 
-    async fn richiedi_completamento(&self, req_id: u64, path: &Path, at: Position) {
+    async fn richiedi_completamento(
+        &self,
+        req_id: u64,
+        path: &Path,
+        at: Position,
+        trigger_char: Option<char>,
+    ) {
         let Some(doc) = self.docs.get(&path_key(path)) else {
             self.emetti(LspEvent::Completion {
                 req_id,
@@ -263,11 +284,12 @@ impl Session {
         let pos = to_lsp_position(&testo, at.line, at.column);
         let client = self.client.clone();
         let ev_tx = self.ev_tx.clone();
+        let contesto = completion_context_json(trigger_char);
         tokio::spawn(async move {
             let params = json!({
                 "textDocument": { "uri": uri },
                 "position": pos.to_json(),
-                "context": { "triggerKind": 1 },
+                "context": contesto,
             });
             if let Ok(v) = client
                 .request("textDocument/completion", params, TIMEOUT_RICHIESTA)
@@ -480,6 +502,14 @@ mod tests {
             p["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"],
             false
         );
+    }
+
+    #[test]
+    fn contesto_di_completamento() {
+        assert_eq!(completion_context_json(None)["triggerKind"], 1);
+        let c = completion_context_json(Some('\\'));
+        assert_eq!(c["triggerKind"], 2);
+        assert_eq!(c["triggerCharacter"], "\\");
     }
 
     #[test]

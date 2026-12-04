@@ -91,6 +91,9 @@ pub enum LspRequest {
         req_id: u64,
         path: PathBuf,
         at: Position,
+        /// `Some('\\')` o `Some('{')` se aperto da un carattere trigger; `None` se invocato
+        /// a mano (Ctrl+Spazio) o durante la digitazione di un token esistente.
+        trigger_char: Option<char>,
     },
     Definition {
         req_id: u64,

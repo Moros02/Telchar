@@ -119,7 +119,15 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
 
 /// Con Maiuscole premuto il tasto logico e' `"O"` e non `"o"`: i caratteri si confrontano
 /// senza distinguere maiuscole e minuscole.
+/// La barra spaziatrice puo' arrivare come `Named::Space` o come carattere `" "`.
+fn e_spazio(k: &Key) -> bool {
+    matches!(k, Key::Named(Named::Space)) || matches!(k, Key::Character(c) if c.as_str() == " ")
+}
+
 fn stessa_chiave(a: &Key, b: &Key) -> bool {
+    if e_spazio(a) && e_spazio(b) {
+        return true;
+    }
     match (a, b) {
         (Key::Character(x), Key::Character(y)) => x.as_str().eq_ignore_ascii_case(y.as_str()),
         _ => a == b,
@@ -165,6 +173,15 @@ mod tests {
             Some(Command::TriggerCompletion)
         );
         assert_eq!(da_tasto(&Key::Named(Named::Space), Modifiers::default()), None);
+    }
+
+    #[test]
+    fn ctrl_spazio_come_carattere() {
+        assert_eq!(
+            da_tasto(&Key::Character(" ".into()), Modifiers::COMMAND),
+            Some(Command::TriggerCompletion)
+        );
+        assert_eq!(da_tasto(&Key::Character(" ".into()), Modifiers::default()), None);
     }
 
     #[test]
