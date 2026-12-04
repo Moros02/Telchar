@@ -71,6 +71,8 @@ impl Telchar {
                 // cosi' le modifiche fatte mentre il motore gira non vengono "perse".
                 self.modificato = false;
                 self.file_corrente = Some(path.clone());
+                // Il salvataggio vale anche per il server LSP (didSave, o didOpen al primo salvataggio).
+                self.lsp_dopo_salvataggio(&path);
                 self.avvia_esecuzione(id, path)
             }
             Err(e) => {
@@ -157,7 +159,10 @@ impl Telchar {
                     out.passate
                 );
                 self.imposta_log(&out.log_output);
-                self.diagnostics = out.diagnostics.clone();
+                // Gli errori della build sono autorevoli: restano separati dagli avvisi live
+                // dell'LSP e la vista unificata li mostra per primi.
+                self.build_diagnostics = out.diagnostics.clone();
+                self.ricalcola_diagnostiche();
                 self.impronta_bib = match (&self.radice_build, &out.impronta) {
                     (Some(radice), Some(impronta)) => Some((radice.clone(), impronta.clone())),
                     _ => None,
@@ -172,7 +177,8 @@ impl Telchar {
             Err(err) => {
                 self.stato = format!("Errore di compilazione (codice: {:?})", err.exit_code);
                 self.imposta_log(&err.log_output);
-                self.diagnostics = err.diagnostics;
+                self.build_diagnostics = err.diagnostics;
+                self.ricalcola_diagnostiche();
                 Task::none()
             }
         };

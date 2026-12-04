@@ -68,15 +68,21 @@ impl Telchar {
                 let pdf = pdf_atteso(&path, &testo);
                 self.contenuto = text_editor::Content::with_text(&testo);
                 self.stato = path.display().to_string();
-                self.file_corrente = Some(path);
+                self.file_corrente = Some(path.clone());
                 self.modificato = false;
+                self.build_diagnostics.clear();
+                self.lsp_diagnostics.clear();
                 self.diagnostics.clear();
                 self.ultimo_output = None;
                 self.menu_editor = None;
+                self.completamento = None;
+                // Chiude il documento precedente presso il server, apre il nuovo e chiede l'Outline.
+                self.lsp_apri_documento(path, testo);
 
                 match self.riga_pendente.take() {
-                    // Salto da SyncTeX (ricerca inversa): si resta nello stesso progetto,
-                    // quindi il PDF mostrato resta com'e' (e con lui gli artefatti SyncTeX).
+                    // Salto da SyncTeX (ricerca inversa) o da Go to Definition: si resta nello
+                    // stesso progetto, quindi il PDF mostrato resta com'e' (e con lui gli
+                    // artefatti SyncTeX).
                     Some(riga) => self.vai_a_riga(riga),
                     None => {
                         self.azzera_pdf();
@@ -105,8 +111,9 @@ impl Telchar {
             }
             IoMessage::FileSalvato(Ok(path)) => {
                 self.stato = path.display().to_string();
-                self.file_corrente = Some(path);
+                self.file_corrente = Some(path.clone());
                 self.modificato = false;
+                self.lsp_dopo_salvataggio(&path);
                 Task::none()
             }
             IoMessage::FileSalvato(Err(IoError::Annullato)) => Task::none(),

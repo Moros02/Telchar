@@ -3855,6 +3855,7 @@ dependencies = [
  "rfd",
  "telchar-build",
  "telchar-core",
+ "telchar-lsp",
  "telchar-pdf",
  "telchar-synctex",
  "tokio",
@@ -3872,6 +3873,15 @@ dependencies = [
 [[package]]
 name = "telchar-core"
 version = "0.1.0"
+
+[[package]]
+name = "telchar-lsp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "telchar-core",
+ "tokio",
+]
 
 [[package]]
 name = "telchar-pdf"

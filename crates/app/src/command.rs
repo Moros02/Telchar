@@ -22,8 +22,20 @@ pub enum Command {
     PdfNextPage,
     PdfZoomIn,
     PdfZoomOut,
-    /// Chiude i menu contestuali aperti (editor e viewer PDF).
+    /// Chiude i menu contestuali aperti (editor e viewer PDF) e il popup di completamento.
     CloseContextMenu,
+    /// Mostra/nasconde il pannello Outline.
+    ToggleOutline,
+    /// `textDocument/definition` dal cursore.
+    GoToDefinition,
+    /// Apre il completamento al cursore (Ctrl+Spazio).
+    TriggerCompletion,
+    CompletionNext,
+    CompletionPrev,
+    /// Inserisce il candidato selezionato.
+    CompletionAccept,
+    /// Seleziona e inserisce il candidato all'indice dato (tra quelli visibili).
+    CompletionSelect(usize),
 }
 
 /// `command == true` richiede Ctrl (Windows/Linux) o Cmd (macOS) e fa combaciare esattamente
@@ -45,6 +57,22 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
                 shift: false,
             },
             Command::Build,
+        ),
+        (
+            Shortcut {
+                key: Key::Named(Named::F12),
+                command: false,
+                shift: false,
+            },
+            Command::GoToDefinition,
+        ),
+        (
+            Shortcut {
+                key: Key::Named(Named::Space),
+                command: true,
+                shift: false,
+            },
+            Command::TriggerCompletion,
         ),
         (
             Shortcut {
@@ -120,6 +148,23 @@ mod tests {
             da_tasto(&Key::Named(Named::F5), Modifiers::default()),
             Some(Command::Build)
         );
+    }
+
+    #[test]
+    fn f12_va_alla_definizione() {
+        assert_eq!(
+            da_tasto(&Key::Named(Named::F12), Modifiers::default()),
+            Some(Command::GoToDefinition)
+        );
+    }
+
+    #[test]
+    fn ctrl_spazio_apre_il_completamento() {
+        assert_eq!(
+            da_tasto(&Key::Named(Named::Space), Modifiers::COMMAND),
+            Some(Command::TriggerCompletion)
+        );
+        assert_eq!(da_tasto(&Key::Named(Named::Space), Modifiers::default()), None);
     }
 
     #[test]

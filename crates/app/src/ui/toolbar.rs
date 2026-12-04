@@ -1,6 +1,8 @@
 use crate::app::{Message, Telchar};
 use crate::command::Command;
-use iced::widget::{button, container, horizontal_space, mouse_area, pick_list, row, text};
+use iced::widget::{
+    button, column, container, horizontal_space, mouse_area, pick_list, row, text,
+};
 use iced::{Alignment, Element, Fill, Padding, Point};
 use telchar_core::{Engine, Preset};
 
@@ -15,25 +17,40 @@ pub(super) fn padding_menu(p: Point) -> Padding {
     }
 }
 
-/// Strato per `Stack` con un menu contestuale a voce singola nel punto `posizione`.
-/// Un clic sinistro fuori dalla voce emette `chiudi`; un clic sulla voce emette `azione`.
+/// Strato per `Stack` con un menu contestuale a piu' voci nel punto `posizione`.
+/// Un clic sinistro fuori dalle voci emette `chiudi`; un clic su una voce emette la sua azione.
 /// Condiviso dai menu dell'editor e del viewer PDF.
+pub(super) fn strato_menu_voci<'a>(
+    posizione: Point,
+    voci: Vec<(&'a str, Message)>,
+    chiudi: Message,
+) -> Element<'a, Message> {
+    let bottoni: Vec<Element<'a, Message>> = voci
+        .into_iter()
+        .map(|(etichetta, azione)| {
+            button(text(etichetta).size(13))
+                .padding([4, 12])
+                .style(button::text)
+                .on_press(azione)
+                .into()
+        })
+        .collect();
+    let menu = container(column(bottoni)).style(container::bordered_box);
+    let strato = container(menu)
+        .padding(padding_menu(posizione))
+        .width(Fill)
+        .height(Fill);
+    mouse_area(strato).on_press(chiudi).into()
+}
+
+/// Menu contestuale a voce singola.
 pub(super) fn strato_menu<'a>(
     posizione: Point,
     etichetta: &'a str,
     azione: Message,
     chiudi: Message,
 ) -> Element<'a, Message> {
-    let voce = button(text(etichetta).size(13))
-        .padding([4, 12])
-        .style(button::text)
-        .on_press(azione);
-    let menu = container(voce).style(container::bordered_box);
-    let strato = container(menu)
-        .padding(padding_menu(posizione))
-        .width(Fill)
-        .height(Fill);
-    mouse_area(strato).on_press(chiudi).into()
+    strato_menu_voci(posizione, vec![(etichetta, azione)], chiudi)
 }
 
 pub fn view(app: &Telchar) -> Element<'_, Message> {
@@ -54,6 +71,18 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     let btn_vai_al_pdf = button("Vai al PDF (Ctrl+J)")
         .padding([6, 12])
         .on_press(Message::Command(Command::ForwardSearch));
+
+    let btn_definizione = button("Definizione (F12)")
+        .padding([6, 12])
+        .on_press(Message::Command(Command::GoToDefinition));
+
+    let btn_outline = button(if app.mostra_outline {
+        "Outline: sì"
+    } else {
+        "Outline: no"
+    })
+    .padding([6, 12])
+    .on_press(Message::Command(Command::ToggleOutline));
 
     let selettore_profilo = pick_list(Preset::ALL, Some(app.profilo), |p: Preset| {
         Message::Command(Command::SelectProfile(p.name().to_string()))
@@ -79,9 +108,12 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         btn_compila,
         btn_annulla,
         btn_vai_al_pdf,
+        btn_definizione,
+        btn_outline,
         selettore_profilo,
         selettore_motore,
         horizontal_space(),
+        text(app.lsp_stato.clone()).size(13),
         text(testo_stato).size(13),
     ]
     .spacing(8)

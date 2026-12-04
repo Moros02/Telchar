@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use telchar_build::{BuildEvent, BuildId};
 use telchar_core::{BuildArtifacts, PdfLocation, SourceLocation};
+use telchar_lsp::LspEvent;
 use telchar_pdf::PdfEvent;
 use telchar_synctex::SyncTexError;
 
@@ -16,6 +17,7 @@ pub enum Message {
     Io(IoMessage),
     Build(BuildEventMsg),
     Pdf(PdfEventMsg),
+    Lsp(LspEventMsg),
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +43,14 @@ pub enum IoMessage {
 #[derive(Debug, Clone)]
 pub enum BuildEventMsg {
     Evento(BuildEvent),
+}
+
+#[derive(Debug, Clone)]
+pub enum LspEventMsg {
+    /// Evento del client LSP.
+    Evento(LspEvent),
+    /// Scadenza del debounce di `didChange`, con il token con cui e' stato programmato.
+    DebounceScaduto(u64),
 }
 
 #[derive(Debug, Clone)]

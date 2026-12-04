@@ -1,4 +1,5 @@
-use super::toolbar::strato_menu;
+use super::completion;
+use super::toolbar::strato_menu_voci;
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::command::Command;
 use crate::editor::metriche;
@@ -9,14 +10,42 @@ use iced::widget::text_editor::{Binding, KeyPress, Status};
 use iced::widget::{container, mouse_area, responsive, row, scrollable, text, text_editor, Stack};
 use iced::{Color, Element, Fill, Font, Padding};
 
-/// Con l'editor a fuoco, `Esc` di iced si limita a toglierlo dal fuoco e l'evento non arriva
-/// alla subscription globale: qui lo si accompagna con la chiusura dei menu contestuali.
-fn tasto_editor(premuto: KeyPress) -> Option<Binding<Message>> {
-    if premuto.status == Status::Focused && premuto.key == Key::Named(Named::Escape) {
-        return Some(Binding::Sequence(vec![
-            Binding::Unfocus,
-            Binding::Custom(Message::Command(Command::CloseContextMenu)),
-        ]));
+fn comando(c: Command) -> Option<Binding<Message>> {
+    Some(Binding::Custom(Message::Command(c)))
+}
+
+/// Scorciatoie dell'editor che hanno la precedenza sui binding di iced.
+/// - `Ctrl+Spazio` apre il completamento (altrimenti inserirebbe uno spazio).
+/// - Con il popup aperto: `Su`/`Giù` scorrono, `Invio`/`Tab` confermano, `Esc` chiude.
+/// - Con l'editor a fuoco, `Esc` di iced si limita a toglierlo dal fuoco e l'evento non arriva
+///   alla subscription globale: qui lo si accompagna con la chiusura dei menu contestuali.
+fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding<Message>> {
+    if premuto.status == Status::Focused {
+        match &premuto.key {
+            Key::Named(Named::Space) if premuto.modifiers.command() => {
+                return comando(Command::TriggerCompletion);
+            }
+            Key::Named(Named::ArrowDown) if completamento_aperto => {
+                return comando(Command::CompletionNext);
+            }
+            Key::Named(Named::ArrowUp) if completamento_aperto => {
+                return comando(Command::CompletionPrev);
+            }
+            Key::Named(Named::Enter) | Key::Named(Named::Tab) if completamento_aperto => {
+                return comando(Command::CompletionAccept);
+            }
+            Key::Named(Named::Escape) => {
+                if completamento_aperto {
+                    // Chiude solo il popup: l'editor resta a fuoco.
+                    return comando(Command::CloseContextMenu);
+                }
+                return Some(Binding::Sequence(vec![
+                    Binding::Unfocus,
+                    Binding::Custom(Message::Command(Command::CloseContextMenu)),
+                ]));
+            }
+            _ => {}
+        }
     }
     Binding::from_key_press(premuto)
 }
@@ -26,8 +55,11 @@ fn tasto_editor(premuto: KeyPress) -> Option<Binding<Message>> {
 /// `scrollable` insieme al gutter, cosi' i due scorrono insieme.
 ///
 /// Tutto e' avvolto in un `mouse_area` che traccia il mouse e intercetta il tasto destro:
-/// il menu contestuale ("Vai al PDF") e' uno strato sopra l'editor, alle coordinate del clic.
+/// il menu contestuale ("Vai al PDF", "Vai alla definizione") e il popup di completamento sono
+/// strati sopra l'editor.
 pub fn view(app: &Telchar) -> Element<'_, Message> {
+    let completamento_aperto = app.completamento.is_some();
+
     let editor_con_gutter = responsive(move |size| {
         let n_righe = app.contenuto.line_count().max(1);
         let colonne = metriche::colonne(size.width, n_righe);
@@ -50,7 +82,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 
         let editor = text_editor(&app.contenuto)
             .on_action(|a| Message::Editor(EditorMessage::Action(a)))
-            .key_binding(tasto_editor)
+            .key_binding(move |premuto| tasto_editor(premuto, completamento_aperto))
             .font(Font::MONOSPACE)
             .padding(metriche::PADDING_EDITOR)
             .wrapping(Wrapping::WordOrGlyph)
@@ -76,11 +108,19 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .on_right_press(Message::Editor(EditorMessage::RightClicked));
 
     let mut pila = Stack::new().push(base).width(Fill).height(Fill);
+    if let Some(stato) = &app.completamento {
+        pila = pila.push(completion::strato(app, stato));
+    }
     if let Some(posizione) = app.menu_editor {
-        pila = pila.push(strato_menu(
+        pila = pila.push(strato_menu_voci(
             posizione,
-            "Vai al PDF",
-            Message::Command(Command::ForwardSearch),
+            vec![
+                ("Vai al PDF", Message::Command(Command::ForwardSearch)),
+                (
+                    "Vai alla definizione",
+                    Message::Command(Command::GoToDefinition),
+                ),
+            ],
             Message::Editor(EditorMessage::ChiudiMenu),
         ));
     }
@@ -101,9 +141,13 @@ mod tests {
         }
     }
 
+    fn e_comando(r: Option<Binding<Message>>, atteso: Command) -> bool {
+        matches!(r, Some(Binding::Custom(Message::Command(c))) if c == atteso)
+    }
+
     #[test]
     fn esc_con_editor_a_fuoco_toglie_il_fuoco_e_chiude_i_menu() {
-        let r = tasto_editor(tasto(Key::Named(Named::Escape), Status::Focused));
+        let r = tasto_editor(tasto(Key::Named(Named::Escape), Status::Focused), false);
         match r {
             Some(Binding::Sequence(v)) => {
                 assert_eq!(v.len(), 2);
@@ -118,8 +162,14 @@ mod tests {
     }
 
     #[test]
+    fn esc_con_popup_aperto_chiude_solo_il_popup() {
+        let r = tasto_editor(tasto(Key::Named(Named::Escape), Status::Focused), true);
+        assert!(e_comando(r, Command::CloseContextMenu));
+    }
+
+    #[test]
     fn esc_senza_fuoco_non_e_gestito_dall_editor() {
-        assert!(tasto_editor(tasto(Key::Named(Named::Escape), Status::Active)).is_none());
+        assert!(tasto_editor(tasto(Key::Named(Named::Escape), Status::Active), false).is_none());
     }
 
     #[test]
@@ -130,6 +180,40 @@ mod tests {
             text: Some("a".into()),
             status: Status::Focused,
         };
-        assert!(matches!(tasto_editor(premuto), Some(Binding::Insert('a'))));
+        assert!(matches!(
+            tasto_editor(premuto, false),
+            Some(Binding::Insert('a'))
+        ));
+    }
+
+    #[test]
+    fn frecce_e_invio_navigano_il_popup() {
+        let f = |k: Named| tasto_editor(tasto(Key::Named(k), Status::Focused), true);
+        assert!(e_comando(f(Named::ArrowDown), Command::CompletionNext));
+        assert!(e_comando(f(Named::ArrowUp), Command::CompletionPrev));
+        assert!(e_comando(f(Named::Enter), Command::CompletionAccept));
+        assert!(e_comando(f(Named::Tab), Command::CompletionAccept));
+    }
+
+    #[test]
+    fn senza_popup_invio_e_frecce_restano_di_iced() {
+        let invio = tasto_editor(tasto(Key::Named(Named::Enter), Status::Focused), false);
+        assert!(matches!(invio, Some(Binding::Enter)));
+        let giu = tasto_editor(tasto(Key::Named(Named::ArrowDown), Status::Focused), false);
+        assert!(!e_comando(giu, Command::CompletionNext));
+    }
+
+    #[test]
+    fn ctrl_spazio_apre_il_completamento() {
+        let premuto = KeyPress {
+            key: Key::Named(Named::Space),
+            modifiers: Modifiers::COMMAND,
+            text: Some(" ".into()),
+            status: Status::Focused,
+        };
+        assert!(e_comando(
+            tasto_editor(premuto, false),
+            Command::TriggerCompletion
+        ));
     }
 }

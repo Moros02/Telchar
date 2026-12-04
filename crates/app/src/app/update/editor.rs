@@ -1,7 +1,7 @@
 use crate::app::{id_scroll_editor, EditorMessage, IoMessage, Message, Telchar};
 use crate::editor::metriche;
 use iced::widget::scrollable;
-use iced::widget::text_editor::{self, Action, Motion};
+use iced::widget::text_editor::{self, Action, Edit, Motion};
 use iced::Task;
 use std::path::Path;
 use telchar_core::{Diagnostic, SourceLocation};
@@ -38,7 +38,8 @@ impl Telchar {
     pub(crate) fn update_editor(&mut self, messaggio: EditorMessage) -> Task<Message> {
         match messaggio {
             EditorMessage::Action(action) => {
-                if action.is_edit() {
+                let e_modifica = action.is_edit();
+                if e_modifica {
                     self.modificato = true;
                     self.menu_editor = None;
                 }
@@ -47,12 +48,22 @@ impl Telchar {
                     action,
                     Action::Move(_) | Action::Select(_) | Action::Edit(_)
                 );
+                let inserito = match &action {
+                    Action::Edit(Edit::Insert(c)) => Some(*c),
+                    _ => None,
+                };
                 self.contenuto.perform(action);
-                if segui {
-                    self.segui_cursore()
-                } else {
-                    Task::none()
+
+                let mut compiti: Vec<Task<Message>> = Vec::new();
+                if e_modifica {
+                    // didChange con debounce: l'invio avviene a `LspEventMsg::DebounceScaduto`.
+                    compiti.push(self.lsp_programma_debounce());
                 }
+                self.completamento_dopo_azione(inserito);
+                if segui {
+                    compiti.push(self.segui_cursore());
+                }
+                Task::batch(compiti)
             }
             EditorMessage::Scrolled(viewport) => {
                 self.editor_viewport = Some(viewport);
@@ -72,6 +83,7 @@ impl Telchar {
             EditorMessage::RightClicked => {
                 if let Some(punto) = self.editor_cursor {
                     self.menu_pdf = None;
+                    self.completamento = None;
                     self.menu_editor = Some(punto);
                 }
                 Task::none()
@@ -85,17 +97,17 @@ impl Telchar {
 
     /// `true` se la diagnostica si riferisce al file aperto nell'editor
     /// (gli errori in file inclusi con \input non sono saltabili: non sono nell'editor).
+    /// Le diagnostiche live dell'LSP hanno lo stesso formato: percorso relativo a `cartella_base`.
     pub(crate) fn riga_nel_file_corrente(&self, d: &Diagnostic) -> bool {
         let Some(file) = &d.file else {
             return true; // avvisi: file ignoto, assumiamo il principale
         };
-        // `file` e' relativo alla cartella della radice dell'ultima build.
-        let (Some(corrente), Some(radice)) = (&self.file_corrente, &self.radice_build) else {
+        // `file` e' relativo alla cartella della radice dell'ultima build (o del file aperto).
+        let (Some(corrente), Some(cartella)) = (&self.file_corrente, self.cartella_base()) else {
             return false;
         };
-        let cartella = radice.parent().unwrap_or_else(|| Path::new(""));
         corrente
-            .strip_prefix(cartella)
+            .strip_prefix(&cartella)
             .is_ok_and(|relativo| relativo == Path::new(file))
     }
 
@@ -160,6 +172,7 @@ impl Telchar {
         // L'intera riga logica (anche se va a capo), cosi' il salto e' ben visibile.
         self.contenuto.perform(Action::SelectLine);
         self.menu_editor = None;
+        self.completamento = None;
 
         // iced 0.13 non permette di mettere a fuoco un `text_editor` per id: `focus_next`
         // sceglie il primo widget focalizzabile, cioe' l'editor (e' il primo nell'albero).
@@ -190,7 +203,7 @@ impl Telchar {
     /// Fa scorrere l'editor in modo che il cursore resti visibile.
     /// La posizione e' una stima (vedi `metriche`): se il cursore e' gia' nell'area
     /// visibile non fa nulla.
-    fn segui_cursore(&self) -> Task<Message> {
+    pub(crate) fn segui_cursore(&self) -> Task<Message> {
         let Some(vp) = &self.editor_viewport else {
             return Task::none();
         };

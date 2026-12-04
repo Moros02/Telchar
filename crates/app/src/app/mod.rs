@@ -2,17 +2,20 @@ mod message;
 mod scheduler;
 mod update;
 
-pub use message::{BuildEventMsg, EditorMessage, IoMessage, Message, PdfEventMsg};
+pub use message::{BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg};
 
 use crate::command::{self, Command};
 use iced::keyboard;
 use iced::widget::{image, scrollable, text_editor};
 use iced::{Point, Subscription, Task};
 use scheduler::BuildScheduler;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
-use telchar_core::{BuildArtifacts, Diagnostic, Engine, Preset};
+use telchar_core::{
+    BuildArtifacts, CompletionCandidate, Diagnostic, Engine, OutlineSymbol, Preset,
+};
+use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
 use telchar_pdf::{PageSize, PdfOverlay, PdfWorker};
 
@@ -58,6 +61,24 @@ pub struct MenuPdf {
     pub contenuto: Point,
 }
 
+/// Popup di completamento aperto sull'editor.
+#[derive(Debug, Clone)]
+pub struct CompletionState {
+    /// Tutti i candidati ricevuti dal server.
+    pub candidati: Vec<CompletionCandidate>,
+    /// Indici in `candidati` che combaciano con quanto digitato, nell'ordine da mostrare.
+    pub visibili: Vec<usize>,
+    /// Posizione selezionata dentro `visibili`.
+    pub selezione: usize,
+    /// Riga (0-based) in cui e' stato aperto: cambiando riga il popup si chiude.
+    pub riga: usize,
+    /// Colonna (byte) da cui parte il testo da sostituire; la fine e' il cursore.
+    pub da_colonna: usize,
+    /// Angolo in basso a sinistra del cursore, in coordinate del contenuto dello scrollable
+    /// (stima: vedi `editor::metriche`).
+    pub ancora: Point,
+}
+
 pub struct Telchar {
     // --- documento ---
     pub file_corrente: Option<PathBuf>,
@@ -65,7 +86,10 @@ pub struct Telchar {
     pub log_content: text_editor::Content,
     #[allow(dead_code)] // sara' letto da SyncTeX
     pub ultimo_output: Option<CompileOutput>,
+    /// Vista unificata mostrata nel pannello: prima la build, poi le diagnostiche live.
     pub diagnostics: Vec<Diagnostic>,
+    /// Diagnostiche dell'ultima build (autorevoli).
+    pub build_diagnostics: Vec<Diagnostic>,
     pub stato: String,
     pub modificato: bool,
     /// Ultima area visibile dell'editor (serve a seguire il cursore).
@@ -76,6 +100,28 @@ pub struct Telchar {
     pub editor_cursor: Option<Point>,
     /// Menu contestuale dell'editor aperto in questa posizione.
     pub menu_editor: Option<Point>,
+
+    // --- LSP ---
+    pub lsp: Option<LspClient>,
+    /// Testo di stato mostrato nella toolbar.
+    pub lsp_stato: String,
+    /// Documento aperto presso il server.
+    pub lsp_doc: Option<PathBuf>,
+    pub lsp_version: i32,
+    /// Modifiche all'editor non ancora inviate con `didChange`.
+    pub lsp_sporco: bool,
+    /// Token del debounce: solo la scadenza con il token corrente invia `didChange`.
+    pub lsp_edit_token: u64,
+    pub lsp_next_req: u64,
+    pub lsp_req_simboli: u64,
+    pub lsp_req_completamento: u64,
+    pub lsp_req_definizione: u64,
+    pub lsp_riavvii: u8,
+    /// Diagnostiche live per file (percorso assoluto).
+    pub lsp_diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
+    pub outline: Vec<OutlineSymbol>,
+    pub mostra_outline: bool,
+    pub completamento: Option<CompletionState>,
 
     // --- build ---
     pub scheduler: BuildScheduler,
@@ -116,6 +162,7 @@ pub struct Telchar {
 impl Telchar {
     pub fn new() -> (Self, Task<Message>) {
         let (pdf_worker, task_pdf, errore_pdf) = Self::avvia_worker_pdf();
+        let (lsp, task_lsp) = Self::avvia_lsp();
         (
             Self {
                 file_corrente: None,
@@ -125,12 +172,29 @@ impl Telchar {
                 ),
                 ultimo_output: None,
                 diagnostics: Vec::new(),
+                build_diagnostics: Vec::new(),
                 stato: "Nuovo file".into(),
                 modificato: true,
                 editor_viewport: None,
                 riga_pendente: None,
                 editor_cursor: None,
                 menu_editor: None,
+
+                lsp,
+                lsp_stato: "LSP: avvio...".into(),
+                lsp_doc: None,
+                lsp_version: 0,
+                lsp_sporco: false,
+                lsp_edit_token: 0,
+                lsp_next_req: 0,
+                lsp_req_simboli: 0,
+                lsp_req_completamento: 0,
+                lsp_req_definizione: 0,
+                lsp_riavvii: 0,
+                lsp_diagnostics: BTreeMap::new(),
+                outline: Vec::new(),
+                mostra_outline: true,
+                completamento: None,
 
                 scheduler: BuildScheduler::default(),
                 canceller: None,
@@ -157,7 +221,7 @@ impl Telchar {
                 total_pages: 0,
                 errore_pdf,
             },
-            task_pdf,
+            Task::batch([task_pdf, task_lsp]),
         )
     }
 
@@ -185,13 +249,15 @@ impl Telchar {
             Message::Io(m) => self.update_io(m),
             Message::Build(m) => self.update_build(m),
             Message::Pdf(m) => self.update_pdf(m),
+            Message::Lsp(m) => self.update_lsp(m),
         }
     }
 
-    /// Chiude i menu contestuali di editor e viewer PDF.
+    /// Chiude i menu contestuali di editor e viewer PDF e il popup di completamento.
     pub(crate) fn chiudi_menu(&mut self) {
         self.menu_editor = None;
         self.menu_pdf = None;
+        self.completamento = None;
     }
 
     fn update_command(&mut self, comando: Command) -> Task<Message> {
@@ -232,6 +298,25 @@ impl Telchar {
                 Task::none()
             }
             Command::SaveAs => Task::none(),
+            Command::ToggleOutline => {
+                self.mostra_outline = !self.mostra_outline;
+                Task::none()
+            }
+            Command::GoToDefinition => self.vai_a_definizione(),
+            Command::TriggerCompletion => {
+                self.richiedi_completamento(true);
+                Task::none()
+            }
+            Command::CompletionNext => {
+                self.completamento_sposta(1);
+                Task::none()
+            }
+            Command::CompletionPrev => {
+                self.completamento_sposta(-1);
+                Task::none()
+            }
+            Command::CompletionAccept => self.completamento_accetta(),
+            Command::CompletionSelect(posizione) => self.completamento_seleziona(posizione),
         }
     }
 }
