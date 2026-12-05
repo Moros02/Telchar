@@ -19,6 +19,7 @@ use telchar_core::{
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
 use telchar_pdf::{PageSize, PdfOverlay, PdfWorker};
+use telchar_syntax::SyntaxTree;
 use iced::event::{self, Event};
 
 
@@ -87,6 +88,7 @@ pub struct Telchar {
     // --- documento ---
     pub file_corrente: Option<PathBuf>,
     pub contenuto: text_editor::Content,
+    pub syntax: SyntaxTree,
     pub log_content: text_editor::Content,
     #[allow(dead_code)] // sara' letto da SyncTeX
     pub ultimo_output: Option<CompileOutput>,
@@ -167,11 +169,14 @@ pub struct Telchar {
 impl Telchar {
     pub fn new() -> (Self, Task<Message>) {
         let (pdf_worker, task_pdf, errore_pdf) = Self::avvia_worker_pdf();
+        let mut syntax = SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
+        let _ = syntax.parse_str(TEMPLATE);
         let (lsp, task_lsp) = Self::avvia_lsp();
         (
             Self {
                 file_corrente: None,
                 contenuto: text_editor::Content::with_text(TEMPLATE),
+                syntax,
                 log_content: text_editor::Content::with_text(
                     "Pronto. Premi F5 per salvare e compilare.",
                 ),

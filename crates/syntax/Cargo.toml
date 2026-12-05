@@ -1,0 +1,13 @@
+[package]
+name = "telchar-syntax"
+version.workspace = true
+edition.workspace = true
+description = "Parser incrementale LaTeX basato su tree-sitter per l'estrazione del contesto sintattico in Telchar"
+
+[dependencies]
+telchar-core = { path = "../core" }
+tree-sitter = "0.25"
+tree-sitter-latex = "0.1"
+
+[build-dependencies]
+cc = "1"

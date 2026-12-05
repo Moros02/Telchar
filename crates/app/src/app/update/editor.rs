@@ -52,7 +52,11 @@ impl Telchar {
                     Action::Edit(Edit::Insert(c)) => Some(*c),
                     _ => None,
                 };
-                self.contenuto.perform(action);
+                crate::editor::sintassi::esegui_azione_con_sintassi(
+                    &mut self.syntax,
+                    &mut self.contenuto,
+                    action,
+                );
 
                 let mut compiti: Vec<Task<Message>> = Vec::new();
                 if e_modifica {

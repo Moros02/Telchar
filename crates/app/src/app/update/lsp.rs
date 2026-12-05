@@ -1,17 +1,22 @@
 //! Integrazione LSP: sincronizzazione dei documenti con debounce, Outline, fusione delle
-//! diagnostiche, completamento e Go to Definition. Il crate `telchar-lsp` non conosce la GUI:
-//! qui si traducono i suoi eventi in stato dell'app.
+//! diagnostiche, completamento contestuale e Go to Definition. Il crate `telchar-lsp` non
+//! conosce la GUI: qui si traducono i suoi eventi e il `SyntaxTree` in stato dell'app.
 
 use crate::app::{CompletionState, LspEventMsg, Message, Telchar};
 use crate::editor::metriche;
+use crate::editor::sintassi::offset_cursore_byte;
 use iced::futures::stream::{self, Stream};
 use iced::widget::text_editor::{Action, Edit, Motion};
 use iced::{Point, Task};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use telchar_core::cwl::{
+    arg_kind, merge_and_rank, now_unix_secs, LocalSources, RankInput, RankOptions, ScoresConfig,
+};
 use telchar_core::{
     filter_candidates, merge_diagnostics, CompletionCandidate, CompletionCategory, Diagnostic,
+    DocumentZone, SyntaxContext,
 };
 use telchar_lsp::{
     EventReceiver, LspClient, LspEvent, LspRequest, LspServerSpec, Position, TextChange,
@@ -561,6 +566,52 @@ impl Telchar {
         (riga, colonna, linea)
     }
 
+    /// Ricava il [`SyntaxContext`] al cursore interrogando l'albero incrementale `tree-sitter`.
+    fn contesto_sintattico_cursore(&self) -> SyntaxContext {
+        let offset = offset_cursore_byte(&self.contenuto);
+        self.syntax.context_at(offset)
+    }
+
+    /// Fonde i candidati dell'LSP con le sorgenti locali del CST (`\label`, `active_env`)
+    /// usando il ranker contestuale a 4 fasce di `telchar-core`.
+    fn ranka_candidati_contestuali(
+        &self,
+        contesto: &SyntaxContext,
+        candidati_lsp: &[CompletionCandidate],
+        prefisso: &str,
+        esplicito: bool,
+    ) -> Vec<CompletionCandidate> {
+        // Pacchetti dichiarati nel preambolo (`\usepackage` / `\RequirePackage`), pronti per
+        // attivare i dizionari `.cwl` specifici per pacchetto.
+        let _pacchetti = self.syntax.extract_packages();
+        let sorgenti = LocalSources {
+            labels: self.syntax.extract_labels(),
+            citations: Vec::new(),
+            files: Vec::new(),
+        };
+        let opzioni = RankOptions {
+            now: now_unix_secs(),
+            explicit: esplicito,
+            strict_context: true,
+            max_results: None,
+        };
+        let scores = ScoresConfig::default();
+
+        merge_and_rank(&RankInput {
+            prefix: prefisso,
+            context: contesto,
+            entries: &[],
+            lsp: candidati_lsp,
+            supersede: &[],
+            scores: &scores,
+            sources: &sorgenti,
+            options: &opzioni,
+        })
+        .into_iter()
+        .map(|ranked| ranked.candidate)
+        .collect()
+    }
+
     /// Stima della posizione del cursore (angolo in basso a sinistra) nel contenuto dello
     /// `scrollable` dell'editor. Vale quanto `metriche`: solo font monospace a dimensione fissa.
     fn ancora_popup(&self, riga: usize, colonna: usize) -> Point {
@@ -598,8 +649,39 @@ impl Telchar {
     }
 
     fn richiedi_completamento_con_trigger(&mut self, esplicito: bool, trigger_char: Option<char>) {
+        let contesto = self.contesto_sintattico_cursore();
+
+        // Nei commenti `%...` il completamento automatico e' soppresso; resta disponibile su Ctrl+Spazio.
+        if contesto.zone == DocumentZone::Comment && !esplicito {
+            self.completamento = None;
+            return;
+        }
+
+        // Popola subito i candidati locali dal CST (es. `\label{...}` dentro `\ref{` / `\eqref{`,
+        // oppure `active_env` dentro `\end{`), garantendo risposta istantanea anche offline.
+        let (riga, colonna, linea) = self.linea_cursore();
+        let da_colonna = inizio_token(&linea, colonna).min(colonna);
+        if let Some(prefisso) = linea
+            .get(da_colonna..colonna)
+            .filter(|p| prefisso_valido(p))
+        {
+            let locali =
+                self.ranka_candidati_contestuali(&contesto, &[], prefisso, esplicito);
+            if !locali.is_empty() {
+                let visibili = (0..locali.len()).collect();
+                self.completamento = Some(CompletionState {
+                    candidati: locali,
+                    visibili,
+                    selezione: 0,
+                    riga,
+                    da_colonna,
+                    ancora: self.ancora_popup(riga, colonna),
+                });
+            }
+        }
+
         if self.lsp.is_none() {
-            if esplicito {
+            if esplicito && self.completamento.is_none() {
                 self.stato = "Completamento: texlab non disponibile".into();
             }
             return;
@@ -623,17 +705,21 @@ impl Telchar {
         });
     }
 
-    fn completamento_ricevuto(&mut self, req_id: u64, candidati: Vec<CompletionCandidate>) {
+    fn completamento_ricevuto(&mut self, req_id: u64, candidati_lsp: Vec<CompletionCandidate>) {
         if req_id != self.lsp_req_completamento {
             return;
         }
+        let contesto = self.contesto_sintattico_cursore();
+        let era_aperto = self.completamento.is_some();
         self.completamento = None;
-        if candidati.is_empty() {
+
+        if contesto.zone == DocumentZone::Comment && !era_aperto {
             return;
         }
+
         // Il cursore puo' essere avanzato mentre il server rispondeva: il prefisso si ricalcola ora.
         let (riga, colonna, linea) = self.linea_cursore();
-        let da_colonna = candidati
+        let da_colonna = candidati_lsp
             .iter()
             .find_map(|c| c.replace_from)
             .unwrap_or_else(|| inizio_token(&linea, colonna))
@@ -644,10 +730,13 @@ impl Telchar {
         else {
             return;
         };
-        let visibili = filter_candidates(&candidati, prefisso);
-        if visibili.is_empty() {
+
+        let candidati =
+            self.ranka_candidati_contestuali(&contesto, &candidati_lsp, prefisso, era_aperto);
+        if candidati.is_empty() {
             return;
         }
+        let visibili = (0..candidati.len()).collect();
         self.completamento = Some(CompletionState {
             candidati,
             visibili,
@@ -665,19 +754,34 @@ impl Telchar {
         if self.completamento.is_some() {
             self.completamento_aggiorna();
         }
+        let contesto = self.contesto_sintattico_cursore();
+        if contesto.zone == DocumentZone::Comment {
+            return;
+        }
+
         match inserito {
             Some('\\') => self.richiedi_completamento_con_trigger(false, Some('\\')),
             Some('{') => {
+                let argomento_completabile = contesto
+                    .inside_arg
+                    .as_ref()
+                    .and_then(arg_kind)
+                    .is_some();
                 let (_, colonna, linea) = self.linea_cursore();
                 let prima = prima_del_cursore(&linea, colonna);
                 let prima = prima.strip_suffix('{').unwrap_or(prima);
-                if trigger_dopo_graffa(prima) {
+                if argomento_completabile || trigger_dopo_graffa(prima) {
                     self.richiedi_completamento_con_trigger(false, Some('{'));
                 }
             }
             Some(c) if e_carattere_token(c) && self.completamento.is_none() => {
+                let argomento_completabile = contesto
+                    .inside_arg
+                    .as_ref()
+                    .and_then(arg_kind)
+                    .is_some();
                 let (_, colonna, linea) = self.linea_cursore();
-                if contesto_completamento_attivo(&linea, colonna) {
+                if argomento_completabile || contesto_completamento_attivo(&linea, colonna) {
                     self.richiedi_completamento_con_trigger(false, None);
                 }
             }
@@ -685,11 +789,15 @@ impl Telchar {
         }
     }
 
-    /// Rifiltra i candidati sul testo digitato; chiude il popup se il cursore esce dal token.
+    /// Rifiltra i candidati sul testo digitato; chiude il popup se il cursore esce dal token
+    /// o entra in un commento.
     fn completamento_aggiorna(&mut self) {
         let Some(mut stato) = self.completamento.take() else {
             return;
         };
+        if self.contesto_sintattico_cursore().zone == DocumentZone::Comment {
+            return;
+        }
         let (riga, colonna, linea) = self.linea_cursore();
         if riga != stato.riga || colonna < stato.da_colonna {
             return;
@@ -757,10 +865,17 @@ impl Telchar {
         let (testo, sposta_sx, riapri) = prepara_inserimento(&candidato, &linea, da_col, colonna);
 
         for _ in 0..da_cancellare {
-            self.contenuto.perform(Action::Edit(Edit::Backspace));
+            crate::editor::sintassi::esegui_azione_con_sintassi(
+                &mut self.syntax,
+                &mut self.contenuto,
+                Action::Edit(Edit::Backspace),
+            );
         }
-        self.contenuto
-            .perform(Action::Edit(Edit::Paste(Arc::new(testo))));
+        crate::editor::sintassi::esegui_azione_con_sintassi(
+            &mut self.syntax,
+            &mut self.contenuto,
+            Action::Edit(Edit::Paste(Arc::new(testo))),
+        );
         for _ in 0..sposta_sx {
             self.contenuto.perform(Action::Move(Motion::Left));
         }

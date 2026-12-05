@@ -67,6 +67,7 @@ impl Telchar {
             IoMessage::FileAperto(Ok((path, testo))) => {
                 let pdf = pdf_atteso(&path, &testo);
                 self.contenuto = text_editor::Content::with_text(&testo);
+                crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
                 self.stato = path.display().to_string();
                 self.file_corrente = Some(path.clone());
                 self.modificato = false;

@@ -165,7 +165,11 @@ mod tests {
         let c = candidati_input(Path::new("/tmp/doc/main.tex"), Path::new("/tmp/doc/main.pdf"));
         assert_eq!(
             c,
-            vec![PathBuf::from("/tmp/doc/main.tex"), PathBuf::from("main.tex")]
+            vec![
+                PathBuf::from("/tmp/doc/main.tex"),
+                PathBuf::from("main.tex"),
+                PathBuf::from("doc/main.tex"),
+            ]
         );
     }
 
