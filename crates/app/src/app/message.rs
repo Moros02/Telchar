@@ -52,6 +52,7 @@ pub enum LspEventMsg {
     Evento(LspEvent),
     /// Scadenza del debounce di `didChange`, con il token con cui e' stato programmato.
     DebounceScaduto(u64),
+    SalvaScores(u64),
 }
 
 #[derive(Debug, Clone)]

@@ -68,7 +68,7 @@ fn stile_voce_selezionata(tema: &Theme) -> container::Style {
 fn popup(stato: &CompletionState) -> Element<'_, Message> {
     let voci: Vec<Element<'_, Message>> = finestra(stato.visibili.len(), stato.selezione)
         .filter_map(|pos| {
-            let candidato = stato.candidati.get(*stato.visibili.get(pos)?)?;
+            let candidato = &stato.candidati.get(*stato.visibili.get(pos)?)?.candidate;
             let selezionato = pos == stato.selezione;
             let mut riga = row![text(candidato.label.clone()).size(13), horizontal_space()]
                 .spacing(8)

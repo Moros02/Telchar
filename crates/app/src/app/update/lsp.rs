@@ -1,6 +1,6 @@
-//! Integrazione LSP: sincronizzazione dei documenti con debounce, Outline, fusione delle
-//! diagnostiche, completamento contestuale e Go to Definition. Il crate `telchar-lsp` non
-//! conosce la GUI: qui si traducono i suoi eventi e il `SyntaxTree` in stato dell'app.
+//! Integrazione LSP e completamento contestuale: sincronizzazione dei documenti con debounce,
+//! Outline, fusione delle diagnostiche, ranking a 4 fasce (dizionari `.tcwl` + CST + `texlab`
+//! + `supersede.tcwl` + `scores.tcwl`) e Go to Definition.
 
 use crate::app::{CompletionState, LspEventMsg, Message, Telchar};
 use crate::editor::metriche;
@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use telchar_core::cwl::{
-    arg_kind, merge_and_rank, now_unix_secs, LocalSources, RankInput, RankOptions, ScoresConfig,
+    arg_kind, merge_and_rank, now_unix_secs, LocalSources, RankInput, RankOptions, RankedCandidate,
 };
 use telchar_core::{
-    filter_candidates, merge_diagnostics, CompletionCandidate, CompletionCategory, Diagnostic,
-    DocumentZone, SyntaxContext,
+    merge_diagnostics, CompletionCandidate, CompletionCategory, Diagnostic, DocumentZone,
+    SyntaxContext,
 };
 use telchar_lsp::{
     EventReceiver, LspClient, LspEvent, LspRequest, LspServerSpec, Position, TextChange,
@@ -24,6 +24,8 @@ use telchar_lsp::{
 
 /// Attesa dopo l'ultima modifica prima di inviare `didChange`.
 const DEBOUNCE_MS: u64 = 280;
+/// Attesa prima di scrivere `scores.tcwl` su disco dopo l'accettazione di un candidato.
+const DEBOUNCE_SCORES_MS: u64 = 500;
 /// Riavvii automatici consentiti dopo la caduta del server.
 const MAX_RIAVVII: u8 = 3;
 /// Larghezza assunta per l'editor finche' lo `scrollable` non ha notificato la sua area.
@@ -62,7 +64,8 @@ const COMANDI_CON_ARGOMENTO: &[&str] = &[
     "thispagestyle",
 ];
 
-/// Comandi che richiedono un argomento `{}` inserito automaticamente all'accettazione.
+/// Comandi di ripiego (quando il candidato arriva solo dall'LSP senza segnaposto `.tcwl`)
+/// che richiedono un argomento `{}` inserito automaticamente all'accettazione.
 const COMANDI_UN_ARGOMENTO: &[&str] = &[
     "section",
     "subsection",
@@ -108,7 +111,7 @@ const COMANDI_UN_ARGOMENTO: &[&str] = &[
     "documentclass",
 ];
 
-/// Comandi che richiedono due argomenti `{}{}` inseriti automaticamente all'accettazione.
+/// Comandi di ripiego che richiedono due argomenti `{}{}` inseriti automaticamente.
 const COMANDI_DUE_ARGOMENTI: &[&str] = &[
     "frac",
     "dfrac",
@@ -222,6 +225,17 @@ fn dentro_argomento_graffa(linea: &str, da_col: usize) -> bool {
     }
 }
 
+/// `true` se subito prima di `da_col` c'e' `\begin{` o `\end{`.
+fn dentro_argomento_ambiente(linea: &str, da_col: usize) -> bool {
+    match prima_del_cursore(linea, da_col).strip_suffix('{') {
+        Some(senza_graffa) => {
+            let p = senza_graffa.strip_suffix('*').unwrap_or(senza_graffa);
+            p.ends_with("\\begin") || p.ends_with("\\end")
+        }
+        None => false,
+    }
+}
+
 /// Dopo il cursore c'e' gia' la `}` che chiude l'argomento? Si salta quanto resta del token e le
 /// eventuali altre chiavi separate da virgola (`\cite{ro|, b}` e' gia' chiuso).
 fn graffa_gia_chiusa(dopo: &str) -> bool {
@@ -229,11 +243,37 @@ fn graffa_gia_chiusa(dopo: &str) -> bool {
         .starts_with('}')
 }
 
+/// Filtra i candidati gia' ordinati dal ranker quando il prefisso cambia durante la digitazione
+/// con popup aperto (mantenendo prima chi inizia con il prefisso).
+fn filtra_visibili(candidati: &[RankedCandidate], prefisso: &str) -> Vec<usize> {
+    let norm = prefisso.trim_start_matches('\\').to_lowercase();
+    if norm.is_empty() {
+        return (0..candidati.len()).collect();
+    }
+    let mut prefissi = Vec::new();
+    let mut sottostringhe = Vec::new();
+    for (i, ranked) in candidati.iter().enumerate() {
+        let label_norm = ranked
+            .candidate
+            .label
+            .trim_start_matches('\\')
+            .to_lowercase();
+        if label_norm.starts_with(&norm) {
+            prefissi.push(i);
+        } else if label_norm.contains(&norm) {
+            sottostringhe.push(i);
+        }
+    }
+    prefissi.extend(sottostringhe);
+    prefissi
+}
+
 /// Testo finale da inserire, di quanti caratteri portare il cursore a sinistra dopo l'incolla
 /// (per metterlo dentro le graffe) e se conviene riaprire subito il completamento
 /// (`\begin{|}` -> ambienti, `\cite{|}` -> chiavi). Non duplica graffe o backslash gia' presenti.
 fn prepara_inserimento(
     candidato: &CompletionCandidate,
+    cursor_back_dizionario: usize,
     linea: &str,
     da_col: usize,
     col_cursore: usize,
@@ -263,7 +303,25 @@ fn prepara_inserimento(
         return (testo, 0, false);
     }
 
-    // Comando fuori da graffe, senza `{` gia' presente: si inseriscono gli argomenti.
+    // Se il dizionario `.tcwl` ha gia' generato segnaposto e `cursor_back` (es. `\frac{}{}`),
+    // li si usa direttamente evitando di duplicare `{}` se presenti dopo il cursore.
+    if candidato.category == CompletionCategory::Command && cursor_back_dizionario > 0 {
+        if dopo_cursore.starts_with('{') {
+            if let Some(prima_graffa) = testo.find('{') {
+                testo.truncate(prima_graffa);
+            }
+            return (testo, 0, false);
+        }
+        let base = testo
+            .split('{')
+            .next()
+            .unwrap_or(&testo)
+            .trim_start_matches('\\');
+        let riapri = COMANDI_CON_ARGOMENTO.contains(&base);
+        return (testo, cursor_back_dizionario, riapri);
+    }
+
+    // Ripiego per candidati LSP privi di segnaposto `.tcwl`: si aggiungono `{}` / `{}{}`.
     if candidato.category == CompletionCategory::Command
         && !testo.contains('{')
         && !dopo_cursore.starts_with('{')
@@ -323,6 +381,10 @@ impl Telchar {
                     self.lsp_flush();
                     self.lsp_richiedi_simboli();
                 }
+                Task::none()
+            }
+            LspEventMsg::SalvaScores(token) => {
+                self.cwl.salva_scores_se_corrente(token);
                 Task::none()
             }
         }
@@ -572,18 +634,18 @@ impl Telchar {
         self.syntax.context_at(offset)
     }
 
-    /// Fonde i candidati dell'LSP con le sorgenti locali del CST (`\label`, `active_env`)
-    /// usando il ranker contestuale a 4 fasce di `telchar-core`.
+    /// Fonde dizionari `.tcwl` (base + pacchetti dichiarati), sorgenti locali del CST (`\label`,
+    /// `active_env`), candidati dell'LSP, `supersede.tcwl` e `scores.tcwl` tramite il ranker
+    /// deterministico a 4 fasce.
     fn ranka_candidati_contestuali(
-        &self,
+        &mut self,
         contesto: &SyntaxContext,
         candidati_lsp: &[CompletionCandidate],
         prefisso: &str,
         esplicito: bool,
-    ) -> Vec<CompletionCandidate> {
-        // Pacchetti dichiarati nel preambolo (`\usepackage` / `\RequirePackage`), pronti per
-        // attivare i dizionari `.cwl` specifici per pacchetto.
-        let _pacchetti = self.syntax.extract_packages();
+    ) -> Vec<RankedCandidate> {
+        let pacchetti = self.syntax.extract_packages();
+        let voci = self.cwl.voci_attive(&pacchetti);
         let sorgenti = LocalSources {
             labels: self.syntax.extract_labels(),
             citations: Vec::new(),
@@ -595,21 +657,17 @@ impl Telchar {
             strict_context: true,
             max_results: None,
         };
-        let scores = ScoresConfig::default();
 
         merge_and_rank(&RankInput {
             prefix: prefisso,
             context: contesto,
-            entries: &[],
+            entries: &voci,
             lsp: candidati_lsp,
-            supersede: &[],
-            scores: &scores,
+            supersede: &self.cwl.supersede,
+            scores: &self.cwl.scores,
             sources: &sorgenti,
             options: &opzioni,
         })
-        .into_iter()
-        .map(|ranked| ranked.candidate)
-        .collect()
     }
 
     /// Stima della posizione del cursore (angolo in basso a sinistra) nel contenuto dello
@@ -657,16 +715,16 @@ impl Telchar {
             return;
         }
 
-        // Popola subito i candidati locali dal CST (es. `\label{...}` dentro `\ref{` / `\eqref{`,
-        // oppure `active_env` dentro `\end{`), garantendo risposta istantanea anche offline.
+        // Calcola subito i candidati locali (dizionari `.tcwl` + CST + `supersede` + `scores`):
+        // garantisce risposta istantanea a 0 ms e funzionamento completo anche quando `texlab`
+        // e' assente o `Unavailable`.
         let (riga, colonna, linea) = self.linea_cursore();
         let da_colonna = inizio_token(&linea, colonna).min(colonna);
         if let Some(prefisso) = linea
             .get(da_colonna..colonna)
             .filter(|p| prefisso_valido(p))
         {
-            let locali =
-                self.ranka_candidati_contestuali(&contesto, &[], prefisso, esplicito);
+            let locali = self.ranka_candidati_contestuali(&contesto, &[], prefisso, esplicito);
             if !locali.is_empty() {
                 let visibili = (0..locali.len()).collect();
                 self.completamento = Some(CompletionState {
@@ -682,7 +740,7 @@ impl Telchar {
 
         if self.lsp.is_none() {
             if esplicito && self.completamento.is_none() {
-                self.stato = "Completamento: texlab non disponibile".into();
+                self.stato = "Completamento: nessun suggerimento (texlab non disponibile)".into();
             }
             return;
         }
@@ -711,9 +769,9 @@ impl Telchar {
         }
         let contesto = self.contesto_sintattico_cursore();
         let era_aperto = self.completamento.is_some();
-        self.completamento = None;
 
         if contesto.zone == DocumentZone::Comment && !era_aperto {
+            self.completamento = None;
             return;
         }
 
@@ -728,12 +786,14 @@ impl Telchar {
             .get(da_colonna..colonna)
             .filter(|p| prefisso_valido(p))
         else {
+            self.completamento = None;
             return;
         };
 
         let candidati =
             self.ranka_candidati_contestuali(&contesto, &candidati_lsp, prefisso, era_aperto);
         if candidati.is_empty() {
+            self.completamento = None;
             return;
         }
         let visibili = (0..candidati.len()).collect();
@@ -795,7 +855,8 @@ impl Telchar {
         let Some(mut stato) = self.completamento.take() else {
             return;
         };
-        if self.contesto_sintattico_cursore().zone == DocumentZone::Comment {
+        let contesto = self.contesto_sintattico_cursore();
+        if contesto.zone == DocumentZone::Comment {
             return;
         }
         let (riga, colonna, linea) = self.linea_cursore();
@@ -808,11 +869,23 @@ impl Telchar {
         else {
             return;
         };
-        let visibili = filter_candidates(&stato.candidati, prefisso);
-        if visibili.is_empty() {
-            return;
+
+        // Quando l'LSP non e' attivo il ricalcolo locale in memoria e' istantaneo e riordina
+        // dinamicamente `Supersede` / `PrefixMatch` / `SubstringMatch` al cambiare del prefisso.
+        if self.lsp.is_none() {
+            let locali = self.ranka_candidati_contestuali(&contesto, &[], prefisso, false);
+            if locali.is_empty() {
+                return;
+            }
+            stato.visibili = (0..locali.len()).collect();
+            stato.candidati = locali;
+        } else {
+            let visibili = filtra_visibili(&stato.candidati, prefisso);
+            if visibili.is_empty() {
+                return;
+            }
+            stato.visibili = visibili;
         }
-        stato.visibili = visibili;
         stato.selezione = 0;
         stato.ancora = self.ancora_popup(riga, colonna);
         self.completamento = Some(stato);
@@ -836,12 +909,12 @@ impl Telchar {
     }
 
     /// Sostituisce il testo digitato con il candidato selezionato, inserendo eventuali `{}`
-    /// e posizionando il cursore all'interno dell'argomento.
+    /// e posizionando il cursore all'interno dell'argomento, e aggiorna `scores.tcwl`.
     pub(crate) fn completamento_accetta(&mut self) -> Task<Message> {
         let Some(stato) = self.completamento.take() else {
             return Task::none();
         };
-        let Some(candidato) = stato
+        let Some(ranked) = stato
             .visibili
             .get(stato.selezione)
             .and_then(|&i| stato.candidati.get(i))
@@ -850,7 +923,8 @@ impl Telchar {
             return Task::none();
         };
         let (riga, colonna, linea) = self.linea_cursore();
-        let mut da_col = candidato
+        let mut da_col = ranked
+            .candidate
             .replace_from
             .unwrap_or(stato.da_colonna)
             .min(colonna);
@@ -862,7 +936,32 @@ impl Telchar {
         }
         let digitato = linea.get(da_col..colonna).unwrap_or("");
         let da_cancellare = digitato.chars().count();
-        let (testo, sposta_sx, riapri) = prepara_inserimento(&candidato, &linea, da_col, colonna);
+        let (testo, sposta_sx, riapri) = prepara_inserimento(
+            &ranked.candidate,
+            ranked.cursor_back,
+            &linea,
+            da_col,
+            colonna,
+        );
+
+        // Registra l'utilizzo in `scores.tcwl` (`[frequent]`).
+        let chiave_freq = if ranked.key.starts_with('\\') {
+            Some(ranked.key.clone())
+        } else if dentro_argomento_ambiente(&linea, da_col) {
+            Some(format!("\\begin{{{}}}", ranked.key))
+        } else {
+            None
+        };
+        let task_scores = match chiave_freq.and_then(|k| self.cwl.registra_uso(&k)) {
+            Some(token) => Task::perform(
+                async move {
+                    tokio::time::sleep(Duration::from_millis(DEBOUNCE_SCORES_MS)).await;
+                    token
+                },
+                |t| Message::Lsp(LspEventMsg::SalvaScores(t)),
+            ),
+            None => Task::none(),
+        };
 
         for _ in 0..da_cancellare {
             crate::editor::sintassi::esegui_azione_con_sintassi(
@@ -885,7 +984,7 @@ impl Telchar {
             // `\begin{|}` -> ambienti, `\cite{|}` -> chiavi.
             self.richiedi_completamento_con_trigger(false, Some('{'));
         }
-        Task::batch([self.segui_cursore(), debounce])
+        Task::batch([self.segui_cursore(), debounce, task_scores])
     }
 }
 
@@ -1007,33 +1106,48 @@ mod tests {
     #[test]
     fn inserimento_comando_con_un_argomento() {
         let c = comando("section");
-        let (t, sx, riapri) = prepara_inserimento(&c, "\\sec", 0, 4);
+        let (t, sx, riapri) = prepara_inserimento(&c, 0, "\\sec", 0, 4);
         assert_eq!((t.as_str(), sx, riapri), ("\\section{}", 1, false));
     }
 
     #[test]
     fn inserimento_comando_con_due_argomenti() {
         let c = comando("frac");
-        let (t, sx, _) = prepara_inserimento(&c, "x = \\fr", 4, 7);
+        let (t, sx, _) = prepara_inserimento(&c, 0, "x = \\fr", 4, 7);
         assert_eq!((t.as_str(), sx), ("\\frac{}{}", 3));
+    }
+
+    #[test]
+    fn inserimento_da_dizionario_con_cursor_back() {
+        let c = cand("\\frac{num}{den}", "\\frac{}{}", CompletionCategory::Command);
+        let (t, sx, riapri) = prepara_inserimento(&c, 3, "x = \\fr", 4, 7);
+        assert_eq!((t.as_str(), sx, riapri), ("\\frac{}{}", 3, false));
+
+        let beg = cand("\\begin{env}", "\\begin{}", CompletionCategory::Command);
+        let (t, sx, riapri) = prepara_inserimento(&beg, 1, "\\beg", 0, 4);
+        assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
     }
 
     #[test]
     fn inserimento_begin_riapre_gli_ambienti() {
         let c = comando("begin");
-        let (t, sx, riapri) = prepara_inserimento(&c, "\\beg", 0, 4);
+        let (t, sx, riapri) = prepara_inserimento(&c, 0, "\\beg", 0, 4);
         assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
     }
 
     #[test]
     fn inserimento_comando_senza_argomenti_noti() {
-        let (t, sx, riapri) = prepara_inserimento(&comando("alpha"), "\\al", 0, 3);
+        let (t, sx, riapri) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
         assert_eq!((t.as_str(), sx, riapri), ("\\alpha", 0, false));
     }
 
     #[test]
     fn inserimento_non_duplica_la_graffa_aperta() {
-        let (t, sx, _) = prepara_inserimento(&comando("section"), "\\sec{x}", 0, 4);
+        let (t, sx, _) = prepara_inserimento(&comando("section"), 0, "\\sec{x}", 0, 4);
+        assert_eq!((t.as_str(), sx), ("\\section", 0));
+
+        let c_dict = cand("\\section{title}", "\\section{}", CompletionCategory::Command);
+        let (t, sx, _) = prepara_inserimento(&c_dict, 1, "\\sec{x}", 0, 4);
         assert_eq!((t.as_str(), sx), ("\\section", 0));
     }
 
@@ -1041,31 +1155,31 @@ mod tests {
     fn inserimento_non_duplica_il_backslash() {
         // L'intervallo del server parte dopo il `\` gia' digitato e il testo lo riporta.
         let c = cand("\\section", "\\section", CompletionCategory::Command);
-        let (t, sx, _) = prepara_inserimento(&c, "\\sec", 1, 4);
+        let (t, sx, _) = prepara_inserimento(&c, 0, "\\sec", 1, 4);
         assert_eq!((t.as_str(), sx), ("section{}", 1));
         // Intervallo dal backslash e testo senza: lo si rimette.
-        let (t, _, _) = prepara_inserimento(&comando("alpha"), "\\al", 0, 3);
+        let (t, _, _) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
         assert_eq!(t, "\\alpha");
     }
 
     #[test]
     fn inserimento_chiave_chiude_la_graffa_solo_se_manca() {
         let chiave = cand("rossi2020", "rossi2020", CompletionCategory::Citation);
-        let (t, sx, _) = prepara_inserimento(&chiave, "\\cite{ros", 6, 9);
+        let (t, sx, _) = prepara_inserimento(&chiave, 0, "\\cite{ros", 6, 9);
         assert_eq!((t.as_str(), sx), ("rossi2020}", 0));
-        let (t, _, _) = prepara_inserimento(&chiave, "\\cite{ros}", 6, 9);
+        let (t, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros}", 6, 9);
         assert_eq!(t, "rossi2020");
-        let (t, _, _) = prepara_inserimento(&chiave, "\\cite{ro, b}", 6, 8);
+        let (t, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ro, b}", 6, 8);
         assert_eq!(t, "rossi2020");
     }
 
     #[test]
     fn inserimento_ambiente_dentro_begin() {
         let amb = cand("figure", "figure", CompletionCategory::Environment);
-        let (t, sx, _) = prepara_inserimento(&amb, "\\begin{fi", 7, 9);
+        let (t, sx, _) = prepara_inserimento(&amb, 0, "\\begin{fi", 7, 9);
         assert_eq!((t.as_str(), sx), ("figure}", 0));
         // Dopo `\begin{}` con cursore dentro, la `}` esiste gia'.
-        let (t, _, _) = prepara_inserimento(&amb, "\\begin{fi}", 7, 9);
+        let (t, _, _) = prepara_inserimento(&amb, 0, "\\begin{fi}", 7, 9);
         assert_eq!(t, "figure");
     }
 

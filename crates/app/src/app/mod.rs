@@ -6,6 +6,7 @@ pub use message::{BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message,
 
 use crate::command::{self, Command};
 use crate::ui::layout::LayoutMessage;
+use crate::editor::cwl::CwlState;
 use iced::keyboard;
 use iced::widget::{image, scrollable, text_editor};
 use iced::{mouse, window, Point, Subscription, Task};
@@ -13,9 +14,8 @@ use scheduler::BuildScheduler;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
-use telchar_core::{
-    BuildArtifacts, CompletionCandidate, Diagnostic, Engine, OutlineSymbol, Preset,
-};
+use telchar_core::cwl::RankedCandidate;
+use telchar_core::{BuildArtifacts, Diagnostic, Engine, OutlineSymbol, Preset};
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
 use telchar_pdf::{PageSize, PdfOverlay, PdfWorker};
@@ -70,7 +70,7 @@ pub struct MenuPdf {
 #[derive(Debug, Clone)]
 pub struct CompletionState {
     /// Tutti i candidati ricevuti dal server.
-    pub candidati: Vec<CompletionCandidate>,
+    pub candidati: Vec<RankedCandidate>,
     /// Indici in `candidati` che combaciano con quanto digitato, nell'ordine da mostrare.
     pub visibili: Vec<usize>,
     /// Posizione selezionata dentro `visibili`.
@@ -89,6 +89,7 @@ pub struct Telchar {
     pub file_corrente: Option<PathBuf>,
     pub contenuto: text_editor::Content,
     pub syntax: SyntaxTree,
+    pub cwl: CwlState,
     pub log_content: text_editor::Content,
     #[allow(dead_code)] // sara' letto da SyncTeX
     pub ultimo_output: Option<CompileOutput>,
@@ -171,12 +172,14 @@ impl Telchar {
         let (pdf_worker, task_pdf, errore_pdf) = Self::avvia_worker_pdf();
         let mut syntax = SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
         let _ = syntax.parse_str(TEMPLATE);
+        let cwl = CwlState::load();
         let (lsp, task_lsp) = Self::avvia_lsp();
         (
             Self {
                 file_corrente: None,
                 contenuto: text_editor::Content::with_text(TEMPLATE),
                 syntax,
+                cwl,
                 log_content: text_editor::Content::with_text(
                     "Pronto. Premi F5 per salvare e compilare.",
                 ),
