@@ -11,7 +11,7 @@ pub const ALTEZZA_INTESTAZIONE: f32 = 80.0;
 /// Spessore dell'area cliccabile dei divisori.
 pub const SPESSORE_DIVISORE: f32 = 5.0;
 
-/// Intervallo massimo tra due clic per ripristinare le dimensioni predefinite.
+/// Intervallo massimo tra due clic (senza trascinamento) per ripristinare le dimensioni predefinite.
 const SOGLIA_DOPPIO_CLICK: Duration = Duration::from_millis(350);
 
 /// Dimensioni predefinite tratte da `code.txt` (`1440 x 1024`).
@@ -35,11 +35,11 @@ pub enum Divisore {
 
 #[derive(Debug, Clone, Copy)]
 pub enum LayoutMessage {
-    IniziaTrascinamento(Divisore),
-    Muovi {
-        punto: Point,
+    IniziaTrascinamento {
+        divisore: Divisore,
         dimensione_corpo: Size,
     },
+    Muovi(Point),
     TerminaTrascinamento,
 }
 
@@ -57,8 +57,9 @@ pub struct LayoutState {
     pub larghezza_outline: f32,
     pub rapporto_editor_pdf: f32,
     pub rapporto_editor_terminale: f32,
-    pub trascinamento: Option<Divisore>,
+    pub trascinamento: Option<(Divisore, Size)>,
     ultimo_click: Option<(Divisore, Instant)>,
+    trascinato: bool,
 }
 
 impl Default for LayoutState {
@@ -69,6 +70,7 @@ impl Default for LayoutState {
             rapporto_editor_terminale: RAPPORTO_EDITOR_TERMINALE_DEFAULT,
             trascinamento: None,
             ultimo_click: None,
+            trascinato: false,
         }
     }
 }
@@ -135,29 +137,34 @@ impl LayoutState {
 
     pub fn update(&mut self, msg: LayoutMessage, mostra_outline: bool) {
         match msg {
-            LayoutMessage::IniziaTrascinamento(divisore) => {
+            LayoutMessage::IniziaTrascinamento {
+                divisore,
+                dimensione_corpo,
+            } => {
                 let ora = Instant::now();
                 if let Some((prec_div, prec_istante)) = self.ultimo_click {
-                    if prec_div == divisore && ora.duration_since(prec_istante) <= SOGLIA_DOPPIO_CLICK
+                    if prec_div == divisore
+                        && !self.trascinato
+                        && ora.duration_since(prec_istante) <= SOGLIA_DOPPIO_CLICK
                     {
                         self.ultimo_click = None;
+                        self.trascinato = false;
                         self.ripristina_divisore(divisore);
                         return;
                     }
                 }
                 self.ultimo_click = Some((divisore, ora));
-                self.trascinamento = Some(divisore);
+                self.trascinato = false;
+                self.trascinamento = Some((divisore, dimensione_corpo));
             }
             LayoutMessage::TerminaTrascinamento => {
                 self.trascinamento = None;
             }
-            LayoutMessage::Muovi {
-                punto,
-                dimensione_corpo,
-            } => {
-                let Some(attivo) = self.trascinamento else {
+            LayoutMessage::Muovi(punto) => {
+                let Some((attivo, dimensione_corpo)) = self.trascinamento else {
                     return;
                 };
+                self.trascinato = true;
                 match attivo {
                     Divisore::Outline if mostra_outline => {
                         let max_outline = (dimensione_corpo.width
@@ -197,27 +204,41 @@ impl LayoutState {
 }
 
 /// Divisore verticale (trascinamento orizzontale ↔).
-pub fn divisore_verticale<'a>(divisore: Divisore, attivo: bool) -> Element<'a, Message> {
+pub fn divisore_verticale<'a>(
+    divisore: Divisore,
+    attivo: bool,
+    dimensione_corpo: Size,
+) -> Element<'a, Message> {
     let barra = container(Space::new(Length::Fixed(SPESSORE_DIVISORE), Fill))
         .width(Length::Fixed(SPESSORE_DIVISORE))
         .height(Fill)
         .style(move |t| stile::stile_divisore(t, attivo));
 
     mouse_area(barra)
-        .on_press(Message::Layout(LayoutMessage::IniziaTrascinamento(divisore)))
+        .on_press(Message::Layout(LayoutMessage::IniziaTrascinamento {
+            divisore,
+            dimensione_corpo,
+        }))
         .interaction(mouse::Interaction::ResizingHorizontally)
         .into()
 }
 
 /// Divisore orizzontale (trascinamento verticale ↕).
-pub fn divisore_orizzontale<'a>(divisore: Divisore, attivo: bool) -> Element<'a, Message> {
+pub fn divisore_orizzontale<'a>(
+    divisore: Divisore,
+    attivo: bool,
+    dimensione_corpo: Size,
+) -> Element<'a, Message> {
     let barra = container(Space::new(Fill, Length::Fixed(SPESSORE_DIVISORE)))
         .width(Fill)
         .height(Length::Fixed(SPESSORE_DIVISORE))
         .style(move |t| stile::stile_divisore(t, attivo));
 
     mouse_area(barra)
-        .on_press(Message::Layout(LayoutMessage::IniziaTrascinamento(divisore)))
+        .on_press(Message::Layout(LayoutMessage::IniziaTrascinamento {
+            divisore,
+            dimensione_corpo,
+        }))
         .interaction(mouse::Interaction::ResizingVertically)
         .into()
 }

@@ -8,10 +8,9 @@ pub mod stile;
 mod toolbar;
 
 use crate::app::{Message, Telchar};
-use iced::mouse;
-use iced::widget::{column, container, mouse_area, responsive, Row};
+use iced::widget::{column, container, responsive, Row};
 use iced::{Element, Fill, Length, Size};
-use layout::{divisore_orizzontale, divisore_verticale, Divisore, LayoutMessage, ALTEZZA_INTESTAZIONE};
+use layout::{divisore_orizzontale, divisore_verticale, Divisore, ALTEZZA_INTESTAZIONE};
 
 pub fn view(app: &Telchar) -> Element<'_, Message> {
     responsive(move |dimensione_finestra| {
@@ -22,7 +21,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         let geo = app
             .layout
             .calcola_geometria(dimensione_corpo, app.mostra_outline);
-        let attivo = app.layout.trascinamento;
+        let attivo = app.layout.trascinamento.map(|(d, _)| d);
 
         let mut corpo: Row<'_, Message> = Row::new().spacing(0).width(Fill).height(Fill);
 
@@ -37,6 +36,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
                 .push(divisore_verticale(
                     Divisore::Outline,
                     attivo == Some(Divisore::Outline),
+                    dimensione_corpo,
                 ));
         }
 
@@ -49,6 +49,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             divisore_orizzontale(
                 Divisore::EditorTerminale,
                 attivo == Some(Divisore::EditorTerminale),
+                dimensione_corpo,
             ),
             container(log_panel::view(app))
                 .width(Fill)
@@ -68,10 +69,11 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             .push(divisore_verticale(
                 Divisore::EditorPdf,
                 attivo == Some(Divisore::EditorPdf),
+                dimensione_corpo,
             ))
             .push(colonna_pdf);
 
-        let pagina = column![
+        column![
             toolbar::barra_navigazione(app),
             toolbar::pulsanti_rapidi(app),
             corpo,
@@ -79,27 +81,8 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .spacing(0)
         .padding(0)
         .width(Fill)
-        .height(Fill);
-
-        // Quando un trascinamento è in corso, cattura movimento e rilascio su tutta la finestra.
-        if let Some(divisore_attivo) = attivo {
-            let cursore = match divisore_attivo {
-                Divisore::Outline | Divisore::EditorPdf => mouse::Interaction::ResizingHorizontally,
-                Divisore::EditorTerminale => mouse::Interaction::ResizingVertically,
-            };
-            mouse_area(pagina)
-                .on_move(move |punto| {
-                    Message::Layout(LayoutMessage::Muovi {
-                        punto,
-                        dimensione_corpo,
-                    })
-                })
-                .on_release(Message::Layout(LayoutMessage::TerminaTrascinamento))
-                .interaction(cursore)
-                .into()
-        } else {
-            pagina.into()
-        }
+        .height(Fill)
+        .into()
     })
     .into()
 }

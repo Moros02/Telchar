@@ -5,9 +5,10 @@ mod update;
 pub use message::{BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg};
 
 use crate::command::{self, Command};
+use crate::ui::layout::LayoutMessage;
 use iced::keyboard;
 use iced::widget::{image, scrollable, text_editor};
-use iced::{Point, Subscription, Task};
+use iced::{mouse, window, Point, Subscription, Task};
 use scheduler::BuildScheduler;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -18,6 +19,9 @@ use telchar_core::{
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
 use telchar_pdf::{PageSize, PdfOverlay, PdfWorker};
+use iced::event::{self, Event};
+
+
 
 const TEMPLATE: &str = include_str!("../template.tex");
 
@@ -239,9 +243,26 @@ impl Telchar {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::on_key_press(|key, modifiers| {
+        let sub_tastiera = keyboard::on_key_press(|key, modifiers| {
             command::da_tasto(&key, modifiers).map(Message::Command)
-        })
+        });
+
+        let sub_layout = if self.layout.trascinamento.is_some() {
+            event::listen_with(|evento, _stato, _id| match evento {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Some(Message::Layout(LayoutMessage::Muovi(position)))
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                | Event::Window(window::Event::Unfocused) => {
+                    Some(Message::Layout(LayoutMessage::TerminaTrascinamento))
+                }
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch([sub_tastiera, sub_layout])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
