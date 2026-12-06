@@ -1,0 +1,18 @@
+# Credits & Third-Party Notices
+
+Questo file elenca i progetti, gli standard e le risorse di terze parti utilizzati o supportati da **Telchar**.
+
+## Dizionari di completamento (`.cwl` / `.tcwl`)
+
+- **TeXstudio** (`texstudio-org/texstudio`)
+  - **Risorsa:** File di completamento `.cwl` (`completion/*.cwl`) usati come base per il completamento automatico dei comandi e degli ambienti LaTeX.
+  - **Sito / Repository:** https://github.com/texstudio-org/texstudio
+  - **Licenza:** GNU General Public License (GPL v2 / GPL v3).
+  - **Note:** Telchar estende la sintassi `.cwl` compatibile con TeXstudio tramite il formato `.tcwl` (aggiungendo pesi `@<0..100>`, filtri `#env:<nome>` e configurazioni utente `supersede.tcwl` / `scores.tcwl`).
+
+## Librerie e strumenti principali
+
+- **iced** — Framework GUI cross-platform per Rust (Licenza MIT).
+- **tree-sitter** & **tree-sitter-latex** — Parsing incrementale e analisi contestuale della sintassi LaTeX (Licenza MIT).
+- **texlab** — Language Server Protocol (LSP) per LaTeX, utilizzato opzionalmente per diagnostiche live, outline, completamento e Go to Definition (Licenza GPL-3.0, eseguito come processo esterno).
+- **tokio** — Runtime asincrono per Rust (Licenza MIT).

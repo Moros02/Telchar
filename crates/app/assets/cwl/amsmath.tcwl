@@ -1,0 +1,25 @@
+#include:latex-core
+\eqref{key}#m@95
+\dfrac{num}{den}#m@90
+\tfrac{num}{den}#m@85
+\binom{n}{k}#m@85
+\text{%<testo%>}#m@90
+\operatorname{name}#m@80
+\DeclareMathOperator{cmd}{name}#p@80
+\begin{align}#m@90
+\end{align}#m@90
+\begin{gather}#m@80
+\end{gather}#m@80
+\begin{multline}#m@80
+\end{multline}#m@80
+\begin{pmatrix}#m@85
+\end{pmatrix}#m@85
+\begin{bmatrix}#m@85
+\end{bmatrix}#m@85
+\begin{cases}#m@85
+\end{cases}#m@85
+\substack{line1 \\ line2}#m@75
+\mathbb{%<R%>}#m@85
+\mathcal{%<A%>}#m@80
+\mathfrak{%<g%>}#m@75
+\boldsymbol{%<x%>}#m@80

@@ -236,6 +236,16 @@ fn dentro_argomento_ambiente(linea: &str, da_col: usize) -> bool {
     }
 }
 
+fn dentro_solo_begin(linea: &str, da_col: usize) -> bool {
+    match prima_del_cursore(linea, da_col).strip_suffix('{') {
+        Some(senza_graffa) => {
+            let p = senza_graffa.strip_suffix('*').unwrap_or(senza_graffa);
+            p.ends_with("\\begin")
+        }
+        None => false,
+    }
+}
+
 /// Dopo il cursore c'e' gia' la `}` che chiude l'argomento? Si salta quanto resta del token e le
 /// eventuali altre chiavi separate da virgola (`\cite{ro|, b}` e' gia' chiuso).
 fn graffa_gia_chiusa(dopo: &str) -> bool {
@@ -271,13 +281,16 @@ fn filtra_visibili(candidati: &[RankedCandidate], prefisso: &str) -> Vec<usize> 
 /// Testo finale da inserire, di quanti caratteri portare il cursore a sinistra dopo l'incolla
 /// (per metterlo dentro le graffe) e se conviene riaprire subito il completamento
 /// (`\begin{|}` -> ambienti, `\cite{|}` -> chiavi). Non duplica graffe o backslash gia' presenti.
+/// Testo finale da inserire, di quanti caratteri portare il cursore a sinistra dopo l'incolla
+/// (per metterlo dentro le graffe), se consumare una `}` gia' presente dopo il cursore,
+/// e se conviene riaprire subito il completamento (`\begin{|}` -> ambienti, `\cite{|}` -> chiavi).
 fn prepara_inserimento(
     candidato: &CompletionCandidate,
     cursor_back_dizionario: usize,
     linea: &str,
     da_col: usize,
     col_cursore: usize,
-) -> (String, usize, bool) {
+) -> (String, usize, bool, bool) {
     let mut testo = candidato.insert_text.clone();
     let prima_di_da = prima_del_cursore(linea, da_col);
     let parte_da_backslash = linea
@@ -297,10 +310,32 @@ fn prepara_inserimento(
 
     // Dentro `\begin{...}`, `\cite{...}`: si chiude la `}` solo se manca.
     if dentro_argomento_graffa(linea, da_col) {
-        if !testo.ends_with('}') && !graffa_gia_chiusa(dopo_cursore) {
+        let gia_chiusa = graffa_gia_chiusa(dopo_cursore);
+        let env = candidato.insert_text.trim_end_matches('}').to_string();
+
+        if candidato.category == CompletionCategory::Environment
+            && dentro_solo_begin(linea, da_col)
+        {
+            let chiusura = format!("\n\n\\end{{{env}}}");
+            let sposta_sx = chiusura.chars().count() - 1;
+            if !gia_chiusa {
+                if !testo.ends_with('}') {
+                    testo.push('}');
+                }
+                testo.push_str(&chiusura);
+                return (testo, sposta_sx, false, false);
+            } else if dopo_cursore.starts_with('}') {
+                // La `}` era gia' chiusa subito dopo il token (`\begin{eq|}`):
+                // consumiamo la `}` esistente e scriviamo `equation}\n\n\end{equation}`.
+                testo = format!("{env}}}{chiusura}");
+                return (testo, sposta_sx, true, false);
+            }
+        }
+
+        if !testo.ends_with('}') && !gia_chiusa {
             testo.push('}');
         }
-        return (testo, 0, false);
+        return (testo, 0, false, false);
     }
 
     // Se il dizionario `.tcwl` ha gia' generato segnaposto e `cursor_back` (es. `\frac{}{}`),
@@ -310,7 +345,7 @@ fn prepara_inserimento(
             if let Some(prima_graffa) = testo.find('{') {
                 testo.truncate(prima_graffa);
             }
-            return (testo, 0, false);
+            return (testo, 0, false, false);
         }
         let base = testo
             .split('{')
@@ -318,7 +353,7 @@ fn prepara_inserimento(
             .unwrap_or(&testo)
             .trim_start_matches('\\');
         let riapri = COMANDI_CON_ARGOMENTO.contains(&base);
-        return (testo, cursor_back_dizionario, riapri);
+        return (testo, cursor_back_dizionario, false, riapri);
     }
 
     // Ripiego per candidati LSP privi di segnaposto `.tcwl`: si aggiungono `{}` / `{}{}`.
@@ -329,16 +364,16 @@ fn prepara_inserimento(
         let base = testo.trim_start_matches('\\').to_string();
         if COMANDI_DUE_ARGOMENTI.contains(&base.as_str()) {
             testo.push_str("{}{}");
-            return (testo, 3, false);
+            return (testo, 3, false, false);
         }
         if COMANDI_UN_ARGOMENTO.contains(&base.as_str()) {
             let riapri = COMANDI_CON_ARGOMENTO.contains(&base.as_str());
             testo.push_str("{}");
-            return (testo, 1, riapri);
+            return (testo, 1, false, riapri);
         }
     }
 
-    (testo, 0, false)
+    (testo, 0, false, false)
 }
 
 impl Telchar {
@@ -936,7 +971,7 @@ impl Telchar {
         }
         let digitato = linea.get(da_col..colonna).unwrap_or("");
         let da_cancellare = digitato.chars().count();
-        let (testo, sposta_sx, riapri) = prepara_inserimento(
+        let (testo, sposta_sx, consuma_graffa_dopo, riapri) = prepara_inserimento(
             &ranked.candidate,
             ranked.cursor_back,
             &linea,
@@ -968,6 +1003,13 @@ impl Telchar {
                 &mut self.syntax,
                 &mut self.contenuto,
                 Action::Edit(Edit::Backspace),
+            );
+        }
+        if consuma_graffa_dopo {
+            crate::editor::sintassi::esegui_azione_con_sintassi(
+                &mut self.syntax,
+                &mut self.contenuto,
+                Action::Edit(Edit::Delete),
             );
         }
         crate::editor::sintassi::esegui_azione_con_sintassi(
@@ -1103,86 +1145,90 @@ mod tests {
         assert!(!graffa_gia_chiusa("\\textbf{x}"));
     }
 
-    #[test]
+#[test]
     fn inserimento_comando_con_un_argomento() {
         let c = comando("section");
-        let (t, sx, riapri) = prepara_inserimento(&c, 0, "\\sec", 0, 4);
-        assert_eq!((t.as_str(), sx, riapri), ("\\section{}", 1, false));
+        let (t, sx, consuma, riapri) = prepara_inserimento(&c, 0, "\\sec", 0, 4);
+        assert_eq!((t.as_str(), sx, consuma, riapri), ("\\section{}", 1, false, false));
     }
 
     #[test]
     fn inserimento_comando_con_due_argomenti() {
         let c = comando("frac");
-        let (t, sx, _) = prepara_inserimento(&c, 0, "x = \\fr", 4, 7);
+        let (t, sx, _, _) = prepara_inserimento(&c, 0, "x = \\fr", 4, 7);
         assert_eq!((t.as_str(), sx), ("\\frac{}{}", 3));
     }
 
     #[test]
     fn inserimento_da_dizionario_con_cursor_back() {
         let c = cand("\\frac{num}{den}", "\\frac{}{}", CompletionCategory::Command);
-        let (t, sx, riapri) = prepara_inserimento(&c, 3, "x = \\fr", 4, 7);
+        let (t, sx, _, riapri) = prepara_inserimento(&c, 3, "x = \\fr", 4, 7);
         assert_eq!((t.as_str(), sx, riapri), ("\\frac{}{}", 3, false));
 
         let beg = cand("\\begin{env}", "\\begin{}", CompletionCategory::Command);
-        let (t, sx, riapri) = prepara_inserimento(&beg, 1, "\\beg", 0, 4);
+        let (t, sx, _, riapri) = prepara_inserimento(&beg, 1, "\\beg", 0, 4);
         assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
     }
 
     #[test]
     fn inserimento_begin_riapre_gli_ambienti() {
         let c = comando("begin");
-        let (t, sx, riapri) = prepara_inserimento(&c, 0, "\\beg", 0, 4);
+        let (t, sx, _, riapri) = prepara_inserimento(&c, 0, "\\beg", 0, 4);
         assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
     }
 
     #[test]
     fn inserimento_comando_senza_argomenti_noti() {
-        let (t, sx, riapri) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
+        let (t, sx, _, riapri) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
         assert_eq!((t.as_str(), sx, riapri), ("\\alpha", 0, false));
     }
 
     #[test]
     fn inserimento_non_duplica_la_graffa_aperta() {
-        let (t, sx, _) = prepara_inserimento(&comando("section"), 0, "\\sec{x}", 0, 4);
+        let (t, sx, _, _) = prepara_inserimento(&comando("section"), 0, "\\sec{x}", 0, 4);
         assert_eq!((t.as_str(), sx), ("\\section", 0));
 
         let c_dict = cand("\\section{title}", "\\section{}", CompletionCategory::Command);
-        let (t, sx, _) = prepara_inserimento(&c_dict, 1, "\\sec{x}", 0, 4);
+        let (t, sx, _, _) = prepara_inserimento(&c_dict, 1, "\\sec{x}", 0, 4);
         assert_eq!((t.as_str(), sx), ("\\section", 0));
     }
 
     #[test]
     fn inserimento_non_duplica_il_backslash() {
-        // L'intervallo del server parte dopo il `\` gia' digitato e il testo lo riporta.
         let c = cand("\\section", "\\section", CompletionCategory::Command);
-        let (t, sx, _) = prepara_inserimento(&c, 0, "\\sec", 1, 4);
+        let (t, sx, _, _) = prepara_inserimento(&c, 0, "\\sec", 1, 4);
         assert_eq!((t.as_str(), sx), ("section{}", 1));
-        // Intervallo dal backslash e testo senza: lo si rimette.
-        let (t, _, _) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
+        let (t, _, _, _) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
         assert_eq!(t, "\\alpha");
     }
 
     #[test]
     fn inserimento_chiave_chiude_la_graffa_solo_se_manca() {
         let chiave = cand("rossi2020", "rossi2020", CompletionCategory::Citation);
-        let (t, sx, _) = prepara_inserimento(&chiave, 0, "\\cite{ros", 6, 9);
+        let (t, sx, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros", 6, 9);
         assert_eq!((t.as_str(), sx), ("rossi2020}", 0));
-        let (t, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros}", 6, 9);
+        let (t, _, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros}", 6, 9);
         assert_eq!(t, "rossi2020");
-        let (t, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ro, b}", 6, 8);
+        let (t, _, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ro, b}", 6, 8);
         assert_eq!(t, "rossi2020");
     }
 
     #[test]
     fn inserimento_ambiente_dentro_begin() {
         let amb = cand("figure", "figure", CompletionCategory::Environment);
-        let (t, sx, _) = prepara_inserimento(&amb, 0, "\\begin{fi", 7, 9);
-        assert_eq!((t.as_str(), sx), ("figure}", 0));
-        // Dopo `\begin{}` con cursore dentro, la `}` esiste gia'.
-        let (t, _, _) = prepara_inserimento(&amb, 0, "\\begin{fi}", 7, 9);
-        assert_eq!(t, "figure");
+        let (t, sx, consuma, _) = prepara_inserimento(&amb, 0, "\\begin{fi", 7, 9);
+        assert_eq!(
+            (t.as_str(), sx, consuma),
+            ("figure}\n\n\\end{figure}", 13, false)
+        );
+        // Dopo `\begin{}` con cursore dentro (`\begin{fi|}`), consuma la `}` esistente e chiude.
+        let (t, sx, consuma, _) = prepara_inserimento(&amb, 0, "\\begin{fi}", 7, 9);
+        assert_eq!(
+            (t.as_str(), sx, consuma),
+            ("figure}\n\n\\end{figure}", 13, true)
+        );
     }
-
+    
     #[test]
     fn percorso_del_buffer_senza_nome() {
         let p = percorso_senza_titolo();

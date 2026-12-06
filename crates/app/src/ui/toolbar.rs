@@ -78,6 +78,10 @@ pub fn barra_navigazione(app: &Telchar) -> Element<'_, Message> {
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::ToggleOutline)),
+        button(text("Opzioni").size(12))
+            .padding([2, 8])
+            .style(button::text)
+            .on_press(Message::Command(Command::ToggleOptionsMenu)),
         horizontal_space(),
         text(app.lsp_stato.clone())
             .size(12)
@@ -175,6 +179,34 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         .height(Length::Fixed(50.0))
         .align_y(Alignment::Center)
         .style(stile::contenitore_slate)
+        .into()
+}
+/// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore.
+pub fn menu_opzioni_classico<'a>() -> Element<'a, Message> {
+    let voce_supersede = button(text("Modifica comandi prioritari (supersede.tcwl)").size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::EditSupersede));
+
+    let voce_scores = button(text("Modifica punteggi (scores.tcwl)").size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::EditScores));
+
+    let tendina = container(
+        column![voce_supersede, voce_scores]
+            .spacing(2)
+            .width(Length::Fixed(310.0)),
+    )
+    .padding(4)
+    .style(container::bordered_box);
+
+    container(tendina)
+        .padding(padding_menu(Point::new(265.0, 30.0)))
+        .width(Fill)
+        .height(Fill)
         .into()
 }
 

@@ -107,6 +107,7 @@ pub struct Telchar {
     pub editor_cursor: Option<Point>,
     /// Menu contestuale dell'editor aperto in questa posizione.
     pub menu_editor: Option<Point>,
+    pub menu_opzioni: bool,
 
     // --- LSP ---
     pub lsp: Option<LspClient>,
@@ -192,6 +193,7 @@ impl Telchar {
                 riga_pendente: None,
                 editor_cursor: None,
                 menu_editor: None,
+                menu_opzioni: false,
 
                 lsp,
                 lsp_stato: "LSP: avvio...".into(),
@@ -292,7 +294,23 @@ impl Telchar {
     pub(crate) fn chiudi_menu(&mut self) {
         self.menu_editor = None;
         self.menu_pdf = None;
+        self.menu_opzioni = false;
         self.completamento = None;
+    }
+
+    fn apri_file_config_cwl(&mut self, path: PathBuf) -> Task<Message> {
+        self.chiudi_menu();
+        if let Some(cartella) = path.parent() {
+            let _ = std::fs::create_dir_all(cartella);
+        }
+        let testo = std::fs::read_to_string(&path).unwrap_or_default();
+        self.contenuto = text_editor::Content::with_text(&testo);
+        crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
+        self.file_corrente = Some(path.clone());
+        self.modificato = false;
+        self.stato = format!("Modifica configurazione CWL: {}", path.display());
+        self.lsp_apri_documento(path, testo);
+        Task::none()
     }
 
     fn update_command(&mut self, comando: Command) -> Task<Message> {
@@ -352,6 +370,14 @@ impl Telchar {
             }
             Command::CompletionAccept => self.completamento_accetta(),
             Command::CompletionSelect(posizione) => self.completamento_seleziona(posizione),
+            Command::EditSupersede => self.apri_file_config_cwl(self.cwl.supersede_path.clone()),
+            Command::EditScores => self.apri_file_config_cwl(self.cwl.scores_path.clone()),
+            Command::ToggleOptionsMenu => {
+                let aperto = self.menu_opzioni;
+                self.chiudi_menu();
+                self.menu_opzioni = !aperto;
+                Task::none()
+            }
         }
     }
 }

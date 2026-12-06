@@ -22,6 +22,11 @@ pub enum Command {
     PdfNextPage,
     PdfZoomIn,
     PdfZoomOut,
+    /// Apre/chiude il menu "Opzioni" nella barra superiore.
+    ToggleOptionsMenu,
+    /// per gli scores
+    EditSupersede,
+    EditScores,
     /// Chiude i menu contestuali aperti (editor e viewer PDF) e il popup di completamento.
     CloseContextMenu,
     /// Mostra/nasconde il pannello Outline.

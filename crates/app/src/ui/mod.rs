@@ -8,7 +8,7 @@ pub mod stile;
 mod toolbar;
 
 use crate::app::{Message, Telchar};
-use iced::widget::{column, container, responsive, Row};
+use iced::widget::{column, container, responsive, Row, Stack};
 use iced::{Element, Fill, Length, Size};
 use layout::{divisore_orizzontale, divisore_verticale, Divisore, ALTEZZA_INTESTAZIONE};
 
@@ -73,7 +73,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             ))
             .push(colonna_pdf);
 
-        column![
+        let base: Element<'_, Message> = column![
             toolbar::barra_navigazione(app),
             toolbar::pulsanti_rapidi(app),
             corpo,
@@ -82,7 +82,13 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .padding(0)
         .width(Fill)
         .height(Fill)
-        .into()
+        .into();
+
+        if app.menu_opzioni {
+            Stack::with_children(vec![base, toolbar::menu_opzioni_classico()]).into()
+        } else {
+            base
+        }
     })
     .into()
 }

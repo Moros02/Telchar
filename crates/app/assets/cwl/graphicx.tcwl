@@ -1,0 +1,6 @@
+#include:latex-core
+\includegraphics[options]{file}#n@95
+\graphicspath{{dir/}}#p@80
+\scalebox{factor}[v_scale]{%<content%>}#n@75
+\resizebox{width}{height}{%<content%>}#n@75
+\rotatebox[options]{angle}{%<content%>}#n@75

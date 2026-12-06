@@ -114,6 +114,9 @@ impl Telchar {
                 self.stato = path.display().to_string();
                 self.file_corrente = Some(path.clone());
                 self.modificato = false;
+                if self.cwl.ricarica_se_file_utente(&path) {
+                    self.stato = format!("Configurazione CWL ricaricata: {}", path.display());
+                }
                 self.lsp_dopo_salvataggio(&path);
                 Task::none()
             }
