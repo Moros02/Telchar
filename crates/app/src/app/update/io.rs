@@ -128,6 +128,52 @@ impl Telchar {
             IoMessage::SalvatoPerCompilare(id, risultato) => {
                 self.salvato_per_compilare(id, risultato)
             }
+            IoMessage::NuovoTcwlScelto(Some(path)) => {
+                let nome = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("nuovo_dizionario");
+                match self.cwl.crea_tcwl_vuoto(nome) {
+                    Ok(creato) => self.apri_file_config_cwl(creato),
+                    Err(e) => {
+                        self.stato = format!("Errore creazione .tcwl: {e}");
+                        Task::none()
+                    }
+                }
+            }
+            IoMessage::NuovoTcwlScelto(None) => Task::none(),
+
+            IoMessage::CartellaImportScelta(Some(dir)) => {
+                match self.cwl.importa_preset_utente(&dir) {
+                    Ok(n) => {
+                        self.stato = format!("Importati {n} file preset in user_cwl");
+                    }
+                    Err(e) => {
+                        self.stato = format!("Errore importazione preset: {e}");
+                    }
+                }
+                Task::none()
+            }
+            IoMessage::CartellaImportScelta(None) => Task::none(),
+
+            IoMessage::CartellaExportScelta {
+                cartella: Some(dir),
+                come_cwl,
+            } => {
+                match self.cwl.esporta_preset_utente(&dir, come_cwl) {
+                    Ok(n) => {
+                        let fmt = if come_cwl { ".cwl" } else { ".tcwl" };
+                        self.stato = format!("Esportati {n} file ({fmt}) in {}", dir.display());
+                    }
+                    Err(e) => {
+                        self.stato = format!("Errore esportazione preset: {e}");
+                    }
+                }
+                Task::none()
+            }
+            IoMessage::CartellaExportScelta {
+                cartella: None, ..
+            } => Task::none(),
         }
     }
 }

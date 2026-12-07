@@ -182,7 +182,7 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         .into()
 }
 /// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore.
-pub fn menu_opzioni_classico<'a>() -> Element<'a, Message> {
+pub fn menu_opzioni_classico(lock_scores: bool) -> Element<'static, Message> {
     let voce_supersede = button(text("Modifica comandi prioritari (supersede.tcwl)").size(12))
         .padding([6, 12])
         .width(Fill)
@@ -195,10 +195,53 @@ pub fn menu_opzioni_classico<'a>() -> Element<'a, Message> {
         .style(button::text)
         .on_press(Message::Command(Command::EditScores));
 
+    let etichetta_blocco = if lock_scores {
+        "Sblocca aggiornamento pesi (bloccato)"
+    } else {
+        "Blocca aggiornamento pesi"
+    };
+    let voce_blocco_pesi = button(text(etichetta_blocco).size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::ToggleLockScores));
+
+    let voce_nuovo_tcwl = button(text("Nuovo dizionario .tcwl (senza pesi)...").size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::NewUserTcwl));
+
+    let voce_importa = button(text("Importa preset utente (sovrascrive)...").size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::ImportUserCwl));
+
+    let voce_esporta_tcwl = button(text("Esporta preset utente (.tcwl)...").size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::ExportUserCwl));
+
+    let voce_esporta_cwl = button(text("Esporta preset utente (.cwl TeXstudio)...").size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(button::text)
+        .on_press(Message::Command(Command::ExportUserCwlAsCwl));
+
     let tendina = container(
-        column![voce_supersede, voce_scores]
-            .spacing(2)
-            .width(Length::Fixed(310.0)),
+        column![
+            voce_supersede,
+            voce_scores,
+            voce_blocco_pesi,
+            voce_nuovo_tcwl,
+            voce_importa,
+            voce_esporta_tcwl,
+            voce_esporta_cwl,
+        ]
+        .spacing(2)
+        .width(Length::Fixed(330.0)),
     )
     .padding(4)
     .style(container::bordered_box);

@@ -500,7 +500,14 @@ fn rank_argument(input: &RankInput<'_>, tipo: ArgKind, comando: &str) -> Vec<Ran
         ArgKind::Environment => {
             for e in voci_uniche(input.entries) {
                 if let Some(env) = &e.defines_env {
-                    locali.push((env.clone(), f32::from(e.weight), e.key.clone()));
+                    let bonus = if ctx.zone != DocumentZone::Comment
+                        && e.zones.single() == Some(ctx.zone)
+                    {
+                        BONUS_CONTESTO
+                    } else {
+                        0.0
+                    };
+                    locali.push((env.clone(), f32::from(e.weight) + bonus, e.key.clone()));
                 }
             }
             // `\end{` propone prima di tutto l'ambiente aperto.

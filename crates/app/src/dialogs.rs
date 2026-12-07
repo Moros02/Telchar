@@ -40,3 +40,33 @@ pub async fn scegli_file_da_salvare() -> Option<PathBuf> {
         path
     })
 }
+
+/// Dialogo per selezionare una cartella (usato per importare o esportare preset CWL).
+pub async fn scegli_cartella(cartella_iniziale: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialogo = rfd::AsyncFileDialog::new();
+    if let Some(cartella) = cartella_iniziale {
+        dialogo = dialogo.set_directory(cartella);
+    }
+    dialogo
+        .pick_folder()
+        .await
+        .map(|h| h.path().to_path_buf())
+}
+
+/// Dialogo per creare un nuovo dizionario `.tcwl` vuoto nella cartella utente `user_cwl`.
+pub async fn scegli_nuovo_tcwl(cartella_utente: PathBuf) -> Option<PathBuf> {
+    let path = rfd::AsyncFileDialog::new()
+        .add_filter("Dizionario Telchar", &["tcwl"])
+        .set_directory(cartella_utente)
+        .set_file_name("nuovo_dizionario.tcwl")
+        .save_file()
+        .await?
+        .path()
+        .to_path_buf();
+
+    Some(if path.extension().is_none() {
+        path.with_extension("tcwl")
+    } else {
+        path
+    })
+}

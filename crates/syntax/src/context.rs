@@ -628,7 +628,7 @@ fn scan_unclosed_braces_in_scope(
 
     match node.kind() {
         "begin" => {
-            if node.end_byte() <= offset {
+            if node.end_byte() < offset {
                 let consumed = count_curly_children(node);
                 *pending_cmd = Some(("begin".to_string(), consumed));
                 *bracket_depth = 0;

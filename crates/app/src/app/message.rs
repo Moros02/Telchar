@@ -39,6 +39,12 @@ pub enum IoMessage {
     FileAperto(Result<(PathBuf, String), IoError>),
     FileSalvato(Result<PathBuf, IoError>),
     SalvatoPerCompilare(BuildId, Result<PathBuf, IoError>),
+    NuovoTcwlScelto(Option<PathBuf>),
+    CartellaImportScelta(Option<PathBuf>),
+    CartellaExportScelta {
+        cartella: Option<PathBuf>,
+        come_cwl: bool,
+    },
 }
 
 #[derive(Debug, Clone)]

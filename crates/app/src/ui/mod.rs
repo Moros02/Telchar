@@ -85,7 +85,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .into();
 
         if app.menu_opzioni {
-            Stack::with_children(vec![base, toolbar::menu_opzioni_classico()]).into()
+            Stack::with_children(vec![base, toolbar::menu_opzioni_classico(app.cwl.lock_scores)]).into()
         } else {
             base
         }

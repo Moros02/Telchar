@@ -39,6 +39,16 @@ pub enum Command {
     CompletionPrev,
     /// Inserisce il candidato selezionato.
     CompletionAccept,
+    /// Crea un nuovo file `.tcwl` vuoto (senza pesi) nella cartella utente `user_cwl`.
+    NewUserTcwl,
+    /// Importa manualmente un preset di dizionari nella cartella utente (sovrascrivendo).
+    ImportUserCwl,
+    /// Esporta i dizionari utente in una cartella (formato `.tcwl` originale).
+    ExportUserCwl,
+    /// Esporta i dizionari utente in una cartella convertiti in `.cwl` (TeXstudio).
+    ExportUserCwlAsCwl,
+    /// Attiva/disattiva il blocco dell'aggiornamento automatico dei pesi (`scores.tcwl`).
+    ToggleLockScores,
     /// Seleziona e inserisce il candidato all'indice dato (tra quelli visibili).
     CompletionSelect(usize),
 }

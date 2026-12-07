@@ -355,6 +355,53 @@ impl Telchar {
                 self.mostra_outline = !self.mostra_outline;
                 Task::none()
             }
+            Command::ToggleLockScores => {
+                let bloccato = !self.cwl.lock_scores;
+                self.cwl.imposta_blocco_pesi(bloccato);
+                self.chiudi_menu();
+                self.stato = if bloccato {
+                    "Aggiornamento pesi bloccato".into()
+                } else {
+                    "Aggiornamento pesi sbloccato".into()
+                };
+                Task::none()
+            }
+            Command::NewUserTcwl => {
+                self.chiudi_menu();
+                let dir_utente = self.cwl.user_cwl_dir.clone();
+                Task::perform(crate::dialogs::scegli_nuovo_tcwl(dir_utente), |p| {
+                    Message::Io(IoMessage::NuovoTcwlScelto(p))
+                })
+            }
+            Command::ImportUserCwl => {
+                self.chiudi_menu();
+                let dir_iniziale = Some(self.cwl.user_cwl_dir.clone());
+                Task::perform(crate::dialogs::scegli_cartella(dir_iniziale), |p| {
+                    Message::Io(IoMessage::CartellaImportScelta(p))
+                })
+            }
+            Command::ExportUserCwl => {
+                self.chiudi_menu();
+                let dir_iniziale = Some(self.cwl.user_cwl_dir.clone());
+                Task::perform(crate::dialogs::scegli_cartella(dir_iniziale), |cartella| {
+                    Message::Io(IoMessage::CartellaExportScelta {
+                        cartella,
+                        come_cwl: false,
+                    })
+                })
+            }
+            Command::ExportUserCwlAsCwl => {
+                self.chiudi_menu();
+                let dir_iniziale = Some(self.cwl.user_cwl_dir.clone());
+                Task::perform(crate::dialogs::scegli_cartella(dir_iniziale), |cartella| {
+                    Message::Io(IoMessage::CartellaExportScelta {
+                        cartella,
+                        come_cwl: true,
+                    })
+                })
+            }
+
+
             Command::GoToDefinition => self.vai_a_definizione(),
             Command::TriggerCompletion => {
                 self.richiedi_completamento(true);

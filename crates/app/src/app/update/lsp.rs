@@ -679,7 +679,18 @@ impl Telchar {
         prefisso: &str,
         esplicito: bool,
     ) -> Vec<RankedCandidate> {
-        let pacchetti = self.syntax.extract_packages();
+        let pacchetti_locali = self.syntax.extract_packages();
+        let classi_locali = self.syntax.extract_classes();
+        let inclusi_locali = self.syntax.extract_inputs();
+        let testo_corrente = self.contenuto.text();
+        let pacchetti = self.cwl.raccolta_pacchetti_progetto(
+            self.file_corrente.as_deref(),
+            self.radice_build.as_deref(),
+            &testo_corrente,
+            &pacchetti_locali,
+            &classi_locali,
+            &inclusi_locali,
+        );
         let voci = self.cwl.voci_attive(&pacchetti);
         let sorgenti = LocalSources {
             labels: self.syntax.extract_labels(),
@@ -812,11 +823,19 @@ impl Telchar {
 
         // Il cursore puo' essere avanzato mentre il server rispondeva: il prefisso si ricalcola ora.
         let (riga, colonna, linea) = self.linea_cursore();
-        let da_colonna = candidati_lsp
-            .iter()
-            .find_map(|c| c.replace_from)
-            .unwrap_or_else(|| inizio_token(&linea, colonna))
-            .min(colonna);
+        let token_start = inizio_token(&linea, colonna);
+        let in_argomento_speciale = contesto.inside_arg.as_ref().and_then(arg_kind).is_some()
+            || dentro_argomento_graffa(&linea, token_start);
+        let da_colonna = if in_argomento_speciale {
+            token_start
+        } else {
+            candidati_lsp
+                .iter()
+                .find_map(|c| c.replace_from)
+                .map(|rf| rf.max(token_start))
+                .unwrap_or(token_start)
+        }
+        .min(colonna);
         let Some(prefisso) = linea
             .get(da_colonna..colonna)
             .filter(|p| prefisso_valido(p))

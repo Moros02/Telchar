@@ -281,6 +281,20 @@ let new_tree = self.parser.parse_with_options(
         }
     }
 
+    pub fn extract_inputs(&self) -> Vec<String> {
+        match self.tree.as_ref() {
+            Some(tree) => extractors::extract_inputs_from_tree(tree, &self.source),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn extract_classes(&self) -> Vec<String> {
+        match self.tree.as_ref() {
+            Some(tree) => extractors::extract_classes_from_tree(tree, &self.source),
+            None => Vec::new(),
+        }
+    }
+
     /// Estrae tutte le chiavi dichiarate in `\label{chiave}` nel CST corrente, senza duplicati.
     pub fn extract_labels(&self) -> Vec<String> {
         match &self.tree {
