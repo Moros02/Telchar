@@ -1,29 +1,53 @@
-use crate::app::{id_scroll_editor, IoMessage, Message, Telchar};
+use crate::app::{IoMessage, Message, SalvatiProgetto, Telchar};
 use crate::dialogs;
 use crate::io::{leggi, scrivi, IoError};
-use iced::widget::{scrollable, text_editor};
 use iced::Task;
 use std::path::{Path, PathBuf};
-use telchar_core::{parse_magic_comments, BuildArtifacts};
+use telchar_core::{ordina_sorgenti, risolvi_radice};
+
+/// Profondita' massima della scansione del progetto (cartella del progetto = 0).
+const PROFONDITA_SCANSIONE: usize = 4;
 
 // --- Funzioni pure ---
 
-/// Radice di compilazione di un `.tex` appena aperto: `% !TeX root = ...` (relativo alla
-/// cartella del file) oppure il file stesso. Stessa regola usata da `avvia_esecuzione`.
-pub(crate) fn radice_per(path: &Path, testo: &str) -> PathBuf {
-    match parse_magic_comments(testo).root {
-        Some(r) => match path.parent() {
-            Some(cartella) => cartella.join(r),
-            None => r,
-        },
-        None => path.to_path_buf(),
+/// PDF atteso accanto alla radice di compilazione (profili predefiniti: nessun
+/// `-output-directory` ne' `-jobname`).
+pub(crate) fn pdf_atteso(radice: &Path) -> PathBuf {
+    radice.with_extension("pdf")
+}
+
+/// Cartelle che la scansione salta: nascoste (`.git`...) e le piu' comuni di dipendenze.
+fn cartella_da_saltare(nome: &str) -> bool {
+    nome.starts_with('.') || matches!(nome, "node_modules" | "target")
+}
+
+fn scansiona(dir: &Path, profondita: usize, out: &mut Vec<PathBuf>) {
+    let Ok(voci) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for voce in voci.flatten() {
+        let path = voce.path();
+        let Ok(tipo) = voce.file_type() else { continue };
+        if tipo.is_dir() {
+            let nome = voce.file_name();
+            if profondita < PROFONDITA_SCANSIONE && !cartella_da_saltare(&nome.to_string_lossy()) {
+                scansiona(&path, profondita + 1, out);
+            }
+        } else {
+            out.push(path);
+        }
     }
 }
 
-/// PDF atteso accanto alla radice di compilazione del `.tex` aperto (profili predefiniti:
-/// nessun `-output-directory` né `-jobname`).
-pub(crate) fn pdf_atteso(path: &Path, testo: &str) -> PathBuf {
-    radice_per(path, testo).with_extension("pdf")
+/// `.tex`/`.bib` sotto `dir` (ordinati: vedi `ordina_sorgenti`). Gira su un thread dedicato.
+pub(crate) async fn elenca_sorgenti(dir: PathBuf) -> Vec<PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        let mut trovati = Vec::new();
+        scansiona(&dir, 0, &mut trovati);
+        ordina_sorgenti(trovati, &dir)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 // --- Operazioni asincrone composte (dialogo + file system) ---
@@ -50,57 +74,58 @@ pub(crate) async fn salva(
     Ok(path)
 }
 
+/// Salva prima gli altri buffer modificati del progetto, poi quello attivo (che puo' chiedere
+/// il percorso). Se un salvataggio fallisce ci si ferma: la build non parte.
+pub(crate) async fn salva_progetto(
+    attivo: Option<PathBuf>,
+    testo: String,
+    altri: Vec<(PathBuf, String)>,
+) -> Result<SalvatiProgetto, IoError> {
+    let mut salvati = Vec::with_capacity(altri.len());
+    for (path, testo) in altri {
+        scrivi(&path, testo).await?;
+        salvati.push(path);
+    }
+    let attivo = salva(attivo, testo).await?;
+    Ok(SalvatiProgetto {
+        attivo,
+        altri: salvati,
+    })
+}
+
 impl Telchar {
     pub(crate) fn apri_file(&self) -> Task<Message> {
         Task::perform(apri(), |r| Message::Io(IoMessage::FileAperto(r)))
     }
 
-    pub(crate) fn salva_file(&self) -> Task<Message> {
-        Task::perform(
-            salva(self.file_corrente.clone(), self.contenuto.text()),
-            |r| Message::Io(IoMessage::FileSalvato(r)),
-        )
+    pub(crate) fn salva_file(&mut self) -> Task<Message> {
+        let testo = self.contenuto.text();
+        // Ricorda cio' che stiamo per scrivere: l'evento del watcher non e' una modifica esterna.
+        if let Some(p) = &self.file_corrente {
+            self.registro_fs.registra_scrittura(p, &testo);
+        }
+        Task::perform(salva(self.file_corrente.clone(), testo), |r| {
+            Message::Io(IoMessage::FileSalvato(r))
+        })
+    }
+
+    /// Dopo un salvataggio del buffer attivo: stato, scheda, server LSP, progetto.
+    pub(crate) fn dopo_salvataggio_attivo(&mut self, path: PathBuf) -> Task<Message> {
+        self.stato = path.display().to_string();
+        self.file_corrente = Some(path.clone());
+        self.modificato = false;
+        self.conflitti.retain(|c| c.path != path);
+        self.lsp_dopo_salvataggio(&path);
+        if self.progetto.is_none() {
+            let radice = risolvi_radice(&path, &self.contenuto.text(), None);
+            return self.imposta_progetto(radice);
+        }
+        Task::none()
     }
 
     pub(crate) fn update_io(&mut self, messaggio: IoMessage) -> Task<Message> {
         match messaggio {
-            IoMessage::FileAperto(Ok((path, testo))) => {
-                let pdf = pdf_atteso(&path, &testo);
-                self.contenuto = text_editor::Content::with_text(&testo);
-                crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
-                self.stato = path.display().to_string();
-                self.file_corrente = Some(path.clone());
-                self.modificato = false;
-                self.build_diagnostics.clear();
-                self.lsp_diagnostics.clear();
-                self.diagnostics.clear();
-                self.ultimo_output = None;
-                self.menu_editor = None;
-                self.completamento = None;
-                // Chiude il documento precedente presso il server, apre il nuovo e chiede l'Outline.
-                self.lsp_apri_documento(path, testo);
-
-                match self.riga_pendente.take() {
-                    // Salto da SyncTeX (ricerca inversa) o da Go to Definition: si resta nello
-                    // stesso progetto, quindi il PDF mostrato resta com'e' (e con lui gli
-                    // artefatti SyncTeX).
-                    Some(riga) => self.vai_a_riga(riga),
-                    None => {
-                        self.azzera_pdf();
-                        // PDF gia' compilato accanto alla radice: lo si carica subito.
-                        let carica_pdf = if pdf.is_file() {
-                            self.carica_pdf(BuildArtifacts::from_pdf(pdf))
-                        } else {
-                            Task::none()
-                        };
-                        let in_cima = scrollable::scroll_to(
-                            id_scroll_editor(),
-                            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                        );
-                        Task::batch([in_cima, carica_pdf])
-                    }
-                }
-            }
+            IoMessage::FileAperto(Ok((path, testo))) => self.apri_in_scheda(path, testo),
             IoMessage::FileAperto(Err(IoError::Annullato)) => {
                 self.riga_pendente = None;
                 Task::none()
@@ -110,16 +135,7 @@ impl Telchar {
                 self.stato = e.to_string();
                 Task::none()
             }
-            IoMessage::FileSalvato(Ok(path)) => {
-                self.stato = path.display().to_string();
-                self.file_corrente = Some(path.clone());
-                self.modificato = false;
-                if self.cwl.ricarica_se_file_utente(&path) {
-                    self.stato = format!("Configurazione CWL ricaricata: {}", path.display());
-                }
-                self.lsp_dopo_salvataggio(&path);
-                Task::none()
-            }
+            IoMessage::FileSalvato(Ok(path)) => self.dopo_salvataggio_attivo(path),
             IoMessage::FileSalvato(Err(IoError::Annullato)) => Task::none(),
             IoMessage::FileSalvato(Err(e)) => {
                 self.stato = e.to_string();
@@ -128,6 +144,12 @@ impl Telchar {
             IoMessage::SalvatoPerCompilare(id, risultato) => {
                 self.salvato_per_compilare(id, risultato)
             }
+            altro @ (IoMessage::Fs(_)
+            | IoMessage::FsDebounce(..)
+            | IoMessage::FsSorgenteLetto(..)
+            | IoMessage::FsPdfLetto(..)
+            | IoMessage::ElencoProgetto(_)
+            | IoMessage::ConfigProgetto(_)) => self.update_fs(altro),
         }
     }
 }
@@ -137,64 +159,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn senza_magic_comment_la_radice_e_il_file_stesso() {
-        let path = Path::new("/tmp/doc/main.tex");
-        assert_eq!(radice_per(path, "\\documentclass{article}\n"), path);
-    }
-
-    #[test]
-    fn root_relativo_si_risolve_rispetto_alla_cartella_del_file() {
-        let path = Path::new("/tmp/doc/sez/intro.tex");
-        let radice = radice_per(path, "% !TeX root = ../main.tex\n\\section{A}\n");
-        assert_eq!(radice, PathBuf::from("/tmp/doc/sez").join("../main.tex"));
-    }
-
-    #[test]
-    fn root_nella_stessa_cartella() {
-        let path = Path::new("/tmp/doc/cap1.tex");
-        let radice = radice_per(path, "%!TEX root = main.tex\n");
-        assert_eq!(radice, PathBuf::from("/tmp/doc/main.tex"));
-    }
-
-    #[test]
-    fn root_assoluto_resta_tale() {
-        let assoluto = std::env::temp_dir().join("progetto").join("main.tex");
-        let testo = format!("% !TeX root = {}\n", assoluto.display());
-        let radice = radice_per(Path::new("/tmp/doc/sez/a.tex"), &testo);
-        assert_eq!(radice, assoluto);
-    }
-
-    #[test]
-    fn pdf_atteso_accanto_al_file() {
+    fn pdf_atteso_accanto_alla_radice() {
         assert_eq!(
-            pdf_atteso(Path::new("/tmp/doc/main.tex"), "\\begin{document}\n"),
+            pdf_atteso(Path::new("/tmp/doc/main.tex")),
             PathBuf::from("/tmp/doc/main.pdf")
         );
+        assert_eq!(pdf_atteso(Path::new("main.tex")), PathBuf::from("main.pdf"));
     }
 
     #[test]
-    fn pdf_atteso_segue_la_radice_dei_magic_comments() {
-        assert_eq!(
-            pdf_atteso(Path::new("/tmp/doc/sez/a.tex"), "% !TeX root = ../main.tex\n"),
-            PathBuf::from("/tmp/doc/sez").join("../main.pdf")
+    fn la_radice_segue_i_magic_comments_ed_e_normalizzata() {
+        // Stessa regola usata da `avvia_esecuzione` (telchar_core::risolvi_radice).
+        let radice = risolvi_radice(
+            Path::new("/tmp/doc/sez/a.tex"),
+            "% !TeX root = ../main.tex\n",
+            None,
         );
+        assert_eq!(pdf_atteso(&radice), PathBuf::from("/tmp/doc/main.pdf"));
     }
 
     #[test]
-    fn pdf_atteso_con_percorso_senza_cartella() {
-        assert_eq!(
-            pdf_atteso(Path::new("main.tex"), ""),
-            PathBuf::from("main.pdf")
-        );
+    fn cartelle_saltate_dalla_scansione() {
+        assert!(cartella_da_saltare(".git"));
+        assert!(cartella_da_saltare("node_modules"));
+        assert!(!cartella_da_saltare("sezioni"));
     }
 
     #[test]
-    fn magic_comment_oltre_le_prime_50_righe_si_ignora() {
-        let mut testo = "\n".repeat(60);
-        testo.push_str("% !TeX root = altro.tex\n");
+    fn scansione_di_una_cartella_reale() {
+        let base = std::env::temp_dir().join("telchar_scansione_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sez")).unwrap();
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::write(base.join("main.tex"), "").unwrap();
+        std::fs::write(base.join("main.aux"), "").unwrap();
+        std::fs::write(base.join("refs.bib"), "").unwrap();
+        std::fs::write(base.join("sez").join("a.tex"), "").unwrap();
+        std::fs::write(base.join(".git").join("x.tex"), "").unwrap();
+
+        let mut trovati = Vec::new();
+        scansiona(&base, 0, &mut trovati);
+        let v = ordina_sorgenti(trovati, &base);
+        let _ = std::fs::remove_dir_all(&base);
         assert_eq!(
-            pdf_atteso(Path::new("/tmp/doc/main.tex"), &testo),
-            PathBuf::from("/tmp/doc/main.pdf")
+            v,
+            vec![base.join("main.tex"), base.join("refs.bib"), base.join("sez").join("a.tex")]
         );
     }
 }

@@ -1,4 +1,6 @@
+use super::ServerId;
 use crate::command::Command;
+use crate::fs_logic::FsEvent;
 use crate::io::IoError;
 use iced::widget::{scrollable, text_editor};
 use iced::Point;
@@ -32,13 +34,38 @@ pub enum EditorMessage {
     RightClicked,
     /// Chiude il menu contestuale dell'editor.
     ChiudiMenu,
+    /// Testo digitato nel campo "Cerca" della barra Find & Replace.
+    FindQuery(String),
+    /// Testo digitato nel campo "Sostituisci con".
+    ReplaceText(String),
+}
+
+/// Esito del salvataggio di tutti i buffer modificati del progetto prima di una build.
+#[derive(Debug, Clone)]
+pub struct SalvatiProgetto {
+    /// Percorso del buffer attivo (scelto dal dialogo se era senza nome).
+    pub attivo: PathBuf,
+    /// Altri buffer del progetto salvati insieme a quello attivo.
+    pub altri: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
 pub enum IoMessage {
     FileAperto(Result<(PathBuf, String), IoError>),
     FileSalvato(Result<PathBuf, IoError>),
-    SalvatoPerCompilare(BuildId, Result<PathBuf, IoError>),
+    SalvatoPerCompilare(BuildId, Result<SalvatiProgetto, IoError>),
+    /// Evento del file system (`notify`).
+    Fs(FsEvent),
+    /// Scadenza del debounce degli eventi per percorso, con il token con cui e' stata programmata.
+    FsDebounce(PathBuf, u64),
+    /// Contenuto su disco di un `.tex`/`.bib` aperto, letto dopo un evento.
+    FsSorgenteLetto(PathBuf, Result<String, IoError>),
+    /// Hash del PDF su disco dopo un evento (`None` = non leggibile).
+    FsPdfLetto(PathBuf, Option<u64>),
+    /// Elenco `.tex`/`.bib` della cartella di progetto (pannello File).
+    ElencoProgetto(Vec<PathBuf>),
+    /// Contenuto di `telchar.toml` del progetto (`None` = assente).
+    ConfigProgetto(Option<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -48,8 +75,8 @@ pub enum BuildEventMsg {
 
 #[derive(Debug, Clone)]
 pub enum LspEventMsg {
-    /// Evento del client LSP.
-    Evento(LspEvent),
+    /// Evento di uno dei client LSP (texlab, ltex-ls).
+    Evento(ServerId, LspEvent),
     /// Scadenza del debounce di `didChange`, con il token con cui e' stato programmato.
     DebounceScaduto(u64),
     SalvaScores(u64),

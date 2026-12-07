@@ -1,5 +1,6 @@
 use iced::keyboard::{key::Named, Key, Modifiers};
-use telchar_core::Engine;
+use std::path::PathBuf;
+use telchar_core::{Engine, SourceLocation};
 
 /// Unica porta per le azioni dell'utente: scorciatoie, toolbar e UI puntano agli stessi comandi.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,11 +23,6 @@ pub enum Command {
     PdfNextPage,
     PdfZoomIn,
     PdfZoomOut,
-    /// Apre/chiude il menu "Opzioni" nella barra superiore.
-    ToggleOptionsMenu,
-    /// per gli scores
-    EditSupersede,
-    EditScores,
     /// Chiude i menu contestuali aperti (editor e viewer PDF) e il popup di completamento.
     CloseContextMenu,
     /// Mostra/nasconde il pannello Outline.
@@ -41,6 +37,31 @@ pub enum Command {
     CompletionAccept,
     /// Seleziona e inserisce il candidato all'indice dato (tra quelli visibili).
     CompletionSelect(usize),
+    // --- schede (multi-file) ---
+    SwitchTab(usize),
+    CloseTab(usize),
+    CloseActiveTab,
+    NextTab,
+    PrevTab,
+    /// Apre (o porta in primo piano) un file dal pannello progetto.
+    OpenProjectFile(PathBuf),
+    /// Apre il file nella scheda giusta e salta alla riga (diagnostiche, SyncTeX, definizione).
+    GoToSource(SourceLocation),
+    ShowOutlinePanel,
+    ShowFilesPanel,
+    // --- ricerca e sostituzione (case-sensitive) ---
+    OpenFind,
+    OpenReplace,
+    CloseFind,
+    FindNext,
+    FindPrev,
+    ReplaceOne,
+    ReplaceAll,
+    // --- modifica esterna ---
+    /// Banner "Ricarica": scarta il buffer e rilegge il file dal disco.
+    ReloadExternal,
+    /// Banner "Ignora": tiene il buffer.
+    IgnoreExternal,
 }
 
 /// `command == true` richiede Ctrl (Windows/Linux) o Cmd (macOS) e fa combaciare esattamente
@@ -110,6 +131,70 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
                 shift: false,
             },
             Command::ForwardSearch,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("f".into()),
+                command: true,
+                shift: false,
+            },
+            Command::OpenFind,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("h".into()),
+                command: true,
+                shift: false,
+            },
+            Command::OpenReplace,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("g".into()),
+                command: true,
+                shift: false,
+            },
+            Command::FindNext,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("g".into()),
+                command: true,
+                shift: true,
+            },
+            Command::FindPrev,
+        ),
+        (
+            Shortcut {
+                key: Key::Named(Named::F3),
+                command: false,
+                shift: false,
+            },
+            Command::FindNext,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("w".into()),
+                command: true,
+                shift: false,
+            },
+            Command::CloseActiveTab,
+        ),
+        (
+            Shortcut {
+                key: Key::Named(Named::Tab),
+                command: true,
+                shift: false,
+            },
+            Command::NextTab,
+        ),
+        (
+            Shortcut {
+                key: Key::Named(Named::Tab),
+                command: true,
+                shift: true,
+            },
+            Command::PrevTab,
         ),
         (
             Shortcut {
@@ -250,6 +335,31 @@ mod tests {
             da_tasto(&Key::Named(Named::Escape), Modifiers::default()),
             Some(Command::CloseContextMenu)
         );
+    }
+
+    #[test]
+    fn scorciatoie_di_ricerca() {
+        let c = Modifiers::COMMAND;
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(da_tasto(&Key::Character("f".into()), c), Some(Command::OpenFind));
+        assert_eq!(da_tasto(&Key::Character("h".into()), c), Some(Command::OpenReplace));
+        assert_eq!(da_tasto(&Key::Character("g".into()), c), Some(Command::FindNext));
+        assert_eq!(da_tasto(&Key::Character("G".into()), cs), Some(Command::FindPrev));
+        assert_eq!(
+            da_tasto(&Key::Named(Named::F3), Modifiers::default()),
+            Some(Command::FindNext)
+        );
+        assert_eq!(da_tasto(&Key::Character("f".into()), Modifiers::default()), None);
+    }
+
+    #[test]
+    fn scorciatoie_delle_schede() {
+        let c = Modifiers::COMMAND;
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(da_tasto(&Key::Character("w".into()), c), Some(Command::CloseActiveTab));
+        assert_eq!(da_tasto(&Key::Named(Named::Tab), c), Some(Command::NextTab));
+        assert_eq!(da_tasto(&Key::Named(Named::Tab), cs), Some(Command::PrevTab));
+        assert_eq!(da_tasto(&Key::Named(Named::Tab), Modifiers::default()), None);
     }
 
     #[test]

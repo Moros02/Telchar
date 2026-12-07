@@ -15,7 +15,8 @@ pub mod session;
 pub mod transport;
 pub mod uri;
 
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use telchar_core::{CompletionCandidate, Diagnostic, OutlineSymbol, SourceLocation};
 use tokio::sync::mpsc;
@@ -32,17 +33,51 @@ pub struct LspServerSpec {
     pub name: String,
     /// Nome del programma senza estensione (`texlab`): si cerca accanto all'eseguibile
     /// (invariante I10) e poi nel `PATH`.
+    /// Nome del programma, oppure percorso **assoluto** (da `Settings.paths`): in quel caso si
+    /// usa direttamente, senza cercarlo accanto all'eseguibile o nel `PATH`.
     pub program: String,
     pub args: Vec<String>,
+    /// Impostazioni inviate con `workspace/didChangeConfiguration` dopo l'handshake
+    /// (`Value::Null` = nessuna).
+    pub config: Value,
+}
+
+/// Lingua predefinita del correttore: `auto` = riconoscimento automatico di `ltex-ls`.
+pub const LTEX_LINGUA_PREDEFINITA: &str = "auto";
+
+fn programma_da(percorso: Option<&Path>, predefinito: &str) -> String {
+    match percorso {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => predefinito.to_string(),
+    }
+}
+
+/// texlab: `percorso` = valore di `Settings.paths.texlab` (o `None`).
+pub fn texlab_spec(percorso: Option<&Path>) -> LspServerSpec {
+    LspServerSpec {
+        name: "texlab".to_string(),
+        program: programma_da(percorso, "texlab"),
+        args: Vec::new(),
+        // [DA VERIFICARE] chiavi di configurazione di texlab; se sbagliate vengono ignorate.
+        config: json!({ "texlab": { "chktex": { "onOpenAndSave": true, "onEdit": true } } }),
+    }
+}
+
+/// ltex-ls (ortografia/grammatica). Parla LSP su stdio senza argomenti.
+/// `lingua`: codice LTeX (`it`, `en-US`, ...) oppure `auto`. [DA VERIFICARE] la forma esatta di
+/// `ltex.language` con una versione reale di ltex-ls.
+pub fn ltex_spec(percorso: Option<&Path>, lingua: &str) -> LspServerSpec {
+    LspServerSpec {
+        name: "ltex-ls".to_string(),
+        program: programma_da(percorso, "ltex-ls"),
+        args: Vec::new(),
+        config: json!({ "ltex": { "language": lingua } }),
+    }
 }
 
 impl LspServerSpec {
     pub fn texlab() -> Self {
-        Self {
-            name: "texlab".to_string(),
-            program: "texlab".to_string(),
-            args: Vec::new(),
-        }
+        texlab_spec(None)
     }
 }
 
@@ -177,6 +212,25 @@ mod tests {
         assert_eq!(s.name, "texlab");
         assert_eq!(s.program, "texlab");
         assert!(s.args.is_empty());
+        assert_eq!(s.config["texlab"]["chktex"]["onEdit"], true);
+    }
+
+    #[test]
+    fn spec_di_texlab_con_percorso_configurato() {
+        let s = texlab_spec(Some(Path::new("/opt/bin/texlab")));
+        assert_eq!(s.name, "texlab");
+        assert_eq!(s.program, "/opt/bin/texlab");
+    }
+
+    #[test]
+    fn spec_di_ltex() {
+        let s = ltex_spec(None, "it");
+        assert_eq!(s.name, "ltex-ls");
+        assert_eq!(s.program, "ltex-ls");
+        assert_eq!(s.config["ltex"]["language"], "it");
+        let s = ltex_spec(Some(Path::new("/x/ltex-ls")), LTEX_LINGUA_PREDEFINITA);
+        assert_eq!(s.program, "/x/ltex-ls");
+        assert_eq!(s.config["ltex"]["language"], "auto");
     }
 
     #[test]
@@ -185,6 +239,7 @@ mod tests {
             name: "finto".into(),
             program: "telchar_server_che_non_esiste_xyz".into(),
             args: Vec::new(),
+            config: Value::Null,
         };
         let (_client, mut rx) = LspClient::spawn(spec, None);
         let evento = rx.blocking_recv();

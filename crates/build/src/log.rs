@@ -1,4 +1,5 @@
-use telchar_core::{Diagnostic, DiagnosticSource, Severity};
+use std::path::{Path, PathBuf};
+use telchar_core::{resolve_files, Diagnostic, DiagnosticSource, Severity};
 
 /// Righe entro cui cercare `l.N` dopo un errore.
 const RIGHE_ATTESA: usize = 12;
@@ -162,7 +163,7 @@ fn file_corrente(stack: &[Option<String>]) -> Option<String> {
 fn diag(severity: Severity, file: Option<String>, line: usize, message: String) -> Diagnostic {
     Diagnostic {
         severity,
-        file,
+        file: file.map(PathBuf::from),
         line,
         message,
         column: None,
@@ -196,9 +197,19 @@ fn riga_da_box(line: &str) -> Option<usize> {
     cifre.parse().ok()
 }
 
+/// Come [`parse_diagnostics`], ma con i percorsi gia' resi **assoluti e normalizzati** rispetto a
+/// `base` (la cartella da cui e' partito TeX: `Project::dir()`).
+pub fn parse_diagnostics_in(log: &str, base: &Path) -> Vec<Diagnostic> {
+    let mut d = parse_diagnostics(log);
+    resolve_files(&mut d, base);
+    d
+}
+
 /// Estrae errori (`file:12: messaggio` e `! messaggio` + `l.12 ...`), avvisi LaTeX
 /// (anche su piu' righe, terminati da `on input line N.`) e `Overfull/Underfull \hbox`.
 /// Il file degli avvisi si ricava dal file-stack delle parentesi del log.
+/// I percorsi restituiti sono *relativi* (senza `./`), cosi' come appaiono nel log: per averli
+/// assoluti si usa [`parse_diagnostics_in`] o `telchar_core::resolve_files`.
 pub fn parse_diagnostics(log: &str) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
     let mut stack: Vec<Option<String>> = Vec::new();
@@ -319,7 +330,7 @@ mod tests {
         let d = parse_diagnostics("./main.tex:12: Undefined control sequence.\nl.12 \\foo\n");
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Severity::Error);
-        assert_eq!(d[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("main.tex")));
         assert_eq!(d[0].line, 12);
         assert_eq!(d[0].message, "Undefined control sequence.");
         assert_eq!(d[0].column, Some(4));
@@ -353,7 +364,7 @@ mod tests {
         let d = parse_diagnostics(log);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Severity::Error);
-        assert_eq!(d[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("main.tex")));
         assert_eq!(d[0].line, 12);
         assert_eq!(d[0].message, "Undefined control sequence.");
         assert_eq!(d[0].column, Some(4));
@@ -369,7 +380,7 @@ mod tests {
     fn errore_con_percorso_windows() {
         let d = parse_diagnostics("C:/Users/x/doc.tex:7: Missing $ inserted.");
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].file.as_deref(), Some("C:/Users/x/doc.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("C:/Users/x/doc.tex")));
         assert_eq!(d[0].line, 7);
         assert_eq!(d[0].message, "Missing $ inserted.");
     }
@@ -378,7 +389,7 @@ mod tests {
     fn errore_con_prefisso_backslash() {
         let d = parse_diagnostics(".\\main.tex:3: Oops.");
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("main.tex")));
         assert_eq!(d[0].line, 3);
     }
 
@@ -386,7 +397,7 @@ mod tests {
     fn errore_in_file_incluso() {
         let d = parse_diagnostics("./sezioni/intro.tex:5: Undefined control sequence.");
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].file.as_deref(), Some("sezioni/intro.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("sezioni/intro.tex")));
         assert_eq!(d[0].line, 5);
     }
 
@@ -425,9 +436,9 @@ mod tests {
         let log = "(./main.tex\n(./sezioni/intro.tex\nLaTeX Warning: Reference `x' on page 1 undefined on input line 25.\n)\nLaTeX Warning: Citation `y' on page 2 undefined on input line 40.\n)\n";
         let d = parse_diagnostics(log);
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].file.as_deref(), Some("sezioni/intro.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("sezioni/intro.tex")));
         assert_eq!(d[0].line, 25);
-        assert_eq!(d[1].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[1].file.as_deref(), Some(Path::new("main.tex")));
         assert_eq!(d[1].line, 40);
     }
 
@@ -436,7 +447,7 @@ mod tests {
         let log = "(./main.tex (/usr/share/texlive/article.cls\nDocument Class: article 2007/10/19 v1.4h Standard LaTeX document class\n(/usr/share/texlive/size12.clo)) (see the transcript)\nLaTeX Warning: Foo on input line 3.\n";
         let d = parse_diagnostics(log);
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("main.tex")));
         assert_eq!(d[0].line, 3);
     }
 
@@ -446,8 +457,8 @@ mod tests {
         let d = parse_diagnostics(log);
         assert_eq!(d.len(), 3);
         assert_eq!(d[0].severity, Severity::Error);
-        assert_eq!(d[1].file.as_deref(), Some("main.tex"));
-        assert_eq!(d[2].file.as_deref(), Some("b.tex"));
+        assert_eq!(d[1].file.as_deref(), Some(Path::new("main.tex")));
+        assert_eq!(d[2].file.as_deref(), Some(Path::new("b.tex")));
     }
 
     #[test]
@@ -456,14 +467,14 @@ mod tests {
         let d = parse_diagnostics(log);
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].severity, Severity::Warning);
-        assert_eq!(d[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[0].file.as_deref(), Some(Path::new("main.tex")));
         assert_eq!(d[0].line, 10);
         assert_eq!(
             d[0].message,
             "Overfull \\hbox (12.3pt too wide) in paragraph at lines 10--12"
         );
         assert_eq!(d[1].line, 7);
-        assert_eq!(d[1].file.as_deref(), Some("main.tex"));
+        assert_eq!(d[1].file.as_deref(), Some(Path::new("main.tex")));
     }
 
     #[test]
@@ -498,6 +509,16 @@ mod tests {
         assert_eq!(d[0].line, 1);
         assert_eq!(d[1].severity, Severity::Warning);
         assert_eq!(d[2].line, 4);
+    }
+
+    #[test]
+    fn percorsi_assoluti_con_la_cartella_base() {
+        let log = "(./main.tex\n(./sezioni/intro.tex\nLaTeX Warning: Foo on input line 25.\n)\n./sezioni/../main.tex:3: Oops.\n";
+        let d = parse_diagnostics_in(log, Path::new("/proj"));
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].file, Some(PathBuf::from("/proj/sezioni/intro.tex")));
+        assert_eq!(d[1].file, Some(PathBuf::from("/proj/main.tex")));
+        assert_eq!(d[1].line, 3);
     }
 
     #[test]

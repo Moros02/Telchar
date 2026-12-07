@@ -2,11 +2,18 @@ mod message;
 mod scheduler;
 mod update;
 
-pub use message::{BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg};
+pub use message::{
+    BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg, SalvatiProgetto,
+};
 
 use crate::command::{self, Command};
-use crate::ui::layout::LayoutMessage;
 use crate::editor::cwl::CwlState;
+use crate::editor::ricerca::RicercaState;
+use crate::fs_logic::RegistroFs;
+use crate::settings_io;
+use crate::ui::layout::LayoutMessage;
+use crate::watcher;
+use iced::event::{self, Event};
 use iced::keyboard;
 use iced::widget::{image, scrollable, text_editor};
 use iced::{mouse, window, Point, Subscription, Task};
@@ -15,16 +22,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::cwl::RankedCandidate;
-use telchar_core::{BuildArtifacts, Diagnostic, Engine, OutlineSymbol, Preset};
+use telchar_core::{BuildArtifacts, Diagnostic, Engine, OutlineSymbol, Project, Settings};
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
 use telchar_pdf::{PageSize, PdfOverlay, PdfWorker};
 use telchar_syntax::SyntaxTree;
-use iced::event::{self, Event};
-
-
-
-const TEMPLATE: &str = include_str!("../template.tex");
 
 /// Altezza assunta per il viewer PDF finche' non arriva il primo evento di scorrimento.
 const ALTEZZA_VISTA_INIZIALE: f32 = 1600.0;
@@ -84,8 +86,77 @@ pub struct CompletionState {
     pub ancora: Point,
 }
 
+/// Server LSP gestiti dall'app (uno per `LspClient`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ServerId {
+    Texlab,
+    Ltex,
+}
+
+impl ServerId {
+    pub fn nome(self) -> &'static str {
+        match self {
+            ServerId::Texlab => "texlab",
+            ServerId::Ltex => "ltex-ls",
+        }
+    }
+}
+
+/// Un server avviato e il suo client.
+pub struct LspSlot {
+    pub id: ServerId,
+    pub client: LspClient,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PannelloLaterale {
+    Outline,
+    File,
+}
+
+/// Un buffer aperto. Il buffer **attivo** vive nei campi di `Telchar` (`contenuto`, `syntax`,
+/// `modificato`, `file_corrente`): la sua `Scheda` e' un segnaposto finche' non si cambia scheda
+/// (vedi `update::schede`). Cosi' tutto il codice esistente continua a lavorare sul buffer attivo.
+pub struct Scheda {
+    pub path: Option<PathBuf>,
+    pub contenuto: text_editor::Content,
+    pub syntax: SyntaxTree,
+    pub modificato: bool,
+    /// Scorrimento verticale al momento in cui la scheda e' stata lasciata.
+    pub scroll_y: f32,
+}
+
+impl Scheda {
+    /// Scheda con il testo dato (parsato).
+    pub fn nuova(path: Option<PathBuf>, testo: &str) -> Self {
+        let mut syntax =
+            SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
+        let _ = syntax.parse_str(testo);
+        Self {
+            path,
+            contenuto: text_editor::Content::with_text(testo),
+            syntax,
+            modificato: false,
+            scroll_y: 0.0,
+        }
+    }
+
+    /// Segnaposto vuoto per la scheda attiva.
+    pub fn segnaposto() -> Self {
+        Self::nuova(None, "")
+    }
+}
+
+/// File modificato su disco mentre il buffer ha modifiche non salvate.
+#[derive(Debug, Clone)]
+pub struct Conflitto {
+    pub path: PathBuf,
+    /// Contenuto attuale su disco.
+    pub testo_disco: String,
+}
+
 pub struct Telchar {
-    // --- documento ---
+    // --- documento attivo ---
     pub file_corrente: Option<PathBuf>,
     pub contenuto: text_editor::Content,
     pub syntax: SyntaxTree,
@@ -107,14 +178,43 @@ pub struct Telchar {
     pub editor_cursor: Option<Point>,
     /// Menu contestuale dell'editor aperto in questa posizione.
     pub menu_editor: Option<Point>,
-    pub menu_opzioni: bool,
 
-    // --- LSP ---
-    pub lsp: Option<LspClient>,
+    // --- schede e progetto (multi-file) ---
+    pub schede: Vec<Scheda>,
+    pub scheda_attiva: usize,
+    /// Chiusura di una scheda modificata gia' richiesta una volta (la seconda scarta le modifiche).
+    pub chiusura_pendente: Option<usize>,
+    pub progetto: Option<Project>,
+    /// `.tex`/`.bib` della cartella di progetto (pannello File).
+    pub elenco_progetto: Vec<PathBuf>,
+    pub pannello: PannelloLaterale,
+    /// Testo di un nuovo documento (`Settings.template` o ripiego).
+    pub template: String,
+
+    // --- impostazioni ---
+    pub impostazioni: Settings,
+    /// Testo grezzo della configurazione globale (per rifare i livelli quando cambia `telchar.toml`).
+    pub config_globale: Option<String>,
+
+    // --- ricerca e sostituzione ---
+    pub ricerca: RicercaState,
+
+    // --- file system esterno ---
+    pub registro_fs: RegistroFs,
+    pub fs_debounce: HashMap<PathBuf, u64>,
+    pub fs_token: u64,
+    pub conflitti: Vec<Conflitto>,
+
+    // --- LSP (texlab + ltex-ls) ---
+    pub lsp: Vec<LspSlot>,
     /// Testo di stato mostrato nella toolbar.
     pub lsp_stato: String,
-    /// Documento aperto presso il server.
+    pub lsp_stati: BTreeMap<ServerId, String>,
+    /// Documenti aperti presso i server (percorsi come inviati).
+    pub lsp_aperti: HashSet<PathBuf>,
+    /// Documento attivo presso i server.
     pub lsp_doc: Option<PathBuf>,
+    /// Contatore globale e monotono: ogni `didOpen`/`didChange` ne usa uno nuovo.
     pub lsp_version: i32,
     /// Modifiche all'editor non ancora inviate con `didChange`.
     pub lsp_sporco: bool,
@@ -124,9 +224,9 @@ pub struct Telchar {
     pub lsp_req_simboli: u64,
     pub lsp_req_completamento: u64,
     pub lsp_req_definizione: u64,
-    pub lsp_riavvii: u8,
-    /// Diagnostiche live per file (percorso assoluto).
-    pub lsp_diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
+    pub lsp_riavvii: BTreeMap<ServerId, u8>,
+    /// Diagnostiche live per (server, file).
+    pub lsp_diagnostics: BTreeMap<(ServerId, PathBuf), Vec<Diagnostic>>,
     pub outline: Vec<OutlineSymbol>,
     pub mostra_outline: bool,
     pub completamento: Option<CompletionState>,
@@ -134,7 +234,8 @@ pub struct Telchar {
     // --- build ---
     pub scheduler: BuildScheduler,
     pub canceller: Option<BuildCanceller>,
-    pub profilo: Preset,
+    /// Nome del profilo attivo (`Settings.build.profiles`).
+    pub profilo: String,
     pub motore: Engine,
     /// Radice dell'ultima build (puo' differire dal file aperto: `% !TeX root`).
     pub radice_build: Option<PathBuf>,
@@ -147,6 +248,8 @@ pub struct Telchar {
     pub pdf_generation: u64,
     /// Artefatti della build che ha prodotto il PDF mostrato (per SyncTeX).
     pub pdf_artifacts: Option<BuildArtifacts>,
+    /// Hash dei byte del PDF caricato (per ignorare gli eventi del file system sui nostri file).
+    pub pdf_hash: Option<u64>,
     pub pdf_pagine: Vec<PageSize>,
     pub pdf_layout: Option<PageLayout>,
     /// Pagine rasterizzate allo zoom corrente: pagina -> (generation, handle).
@@ -170,75 +273,112 @@ pub struct Telchar {
 
 impl Telchar {
     pub fn new() -> (Self, Task<Message>) {
+        // Livelli 4 -> 3 della precedenza; il livello 2 (`telchar.toml`) arriva con il progetto.
+        let config_globale = settings_io::leggi_config_globale();
+        let (impostazioni, avvisi) = settings_io::costruisci(config_globale.as_deref(), None, None);
+        let template = settings_io::carica_template(&impostazioni);
+        let profilo = impostazioni.default_profile();
+        let motore = profilo.engine;
+        let profilo = profilo.name;
+
         let (pdf_worker, task_pdf, errore_pdf) = Self::avvia_worker_pdf();
         let mut syntax = SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
-        let _ = syntax.parse_str(TEMPLATE);
+        let _ = syntax.parse_str(&template);
         let cwl = CwlState::load();
-        let (lsp, task_lsp) = Self::avvia_lsp();
-        (
-            Self {
-                file_corrente: None,
-                contenuto: text_editor::Content::with_text(TEMPLATE),
-                syntax,
-                cwl,
-                log_content: text_editor::Content::with_text(
-                    "Pronto. Premi F5 per salvare e compilare.",
-                ),
-                ultimo_output: None,
-                diagnostics: Vec::new(),
-                build_diagnostics: Vec::new(),
-                stato: "Nuovo file".into(),
-                modificato: true,
-                editor_viewport: None,
-                riga_pendente: None,
-                editor_cursor: None,
-                menu_editor: None,
-                menu_opzioni: false,
+        let (lsp, task_lsp) = Self::avvia_lsp(&impostazioni.paths);
+        let lsp_stati: BTreeMap<ServerId, String> = lsp
+            .iter()
+            .map(|s| (s.id, format!("{} (avvio)", s.id.nome())))
+            .collect();
+        let stato = match avvisi.first() {
+            Some(a) => format!("Configurazione: {a}"),
+            None => "Nuovo file".into(),
+        };
+        let contenuto = text_editor::Content::with_text(&template);
 
-                lsp,
-                lsp_stato: "LSP: avvio...".into(),
-                lsp_doc: None,
-                lsp_version: 0,
-                lsp_sporco: false,
-                lsp_edit_token: 0,
-                lsp_next_req: 0,
-                lsp_req_simboli: 0,
-                lsp_req_completamento: 0,
-                lsp_req_definizione: 0,
-                lsp_riavvii: 0,
-                lsp_diagnostics: BTreeMap::new(),
-                outline: Vec::new(),
-                mostra_outline: true,
-                completamento: None,
+        let mut app = Self {
+            file_corrente: None,
+            contenuto,
+            syntax,
+            cwl,
+            log_content: text_editor::Content::with_text(
+                "Pronto. Premi F5 per salvare e compilare.",
+            ),
+            ultimo_output: None,
+            diagnostics: Vec::new(),
+            build_diagnostics: Vec::new(),
+            stato,
+            modificato: true,
+            editor_viewport: None,
+            riga_pendente: None,
+            editor_cursor: None,
+            menu_editor: None,
 
-                scheduler: BuildScheduler::default(),
-                canceller: None,
-                profilo: Preset::Final,
-                motore: Engine::PdfLatex,
-                radice_build: None,
-                impronta_bib: None,
+            schede: vec![Scheda::segnaposto()],
+            scheda_attiva: 0,
+            chiusura_pendente: None,
+            progetto: None,
+            elenco_progetto: Vec::new(),
+            pannello: PannelloLaterale::Outline,
+            template,
 
-                pdf_worker,
-                pdf_generation: 0,
-                pdf_artifacts: None,
-                pdf_pagine: Vec::new(),
-                pdf_layout: None,
-                pagine_pdf: HashMap::new(),
-                pagine_richieste: HashSet::new(),
-                zoom_milli: ZOOM_MILLI_100,
-                pdf_scroll: PdfScroll::default(),
-                pdf_cursor: None,
-                pdf_cursor_pannello: None,
-                menu_pdf: None,
-                overlay: None,
-                overlay_token: 0,
-                pagina_corrente: 0,
-                total_pages: 0,
-                errore_pdf,
-                layout: crate::ui::layout::LayoutState::default(),
-            },
-            Task::batch([task_pdf, task_lsp]),
-        )
+            impostazioni,
+            config_globale,
+
+            ricerca: RicercaState::default(),
+
+            registro_fs: RegistroFs::default(),
+            fs_debounce: HashMap::new(),
+            fs_token: 0,
+            conflitti: Vec::new(),
+
+            lsp,
+            lsp_stato: String::new(),
+            lsp_stati,
+            lsp_aperti: HashSet::new(),
+            lsp_doc: None,
+            lsp_version: 0,
+            lsp_sporco: false,
+            lsp_edit_token: 0,
+            lsp_next_req: 0,
+            lsp_req_simboli: 0,
+            lsp_req_completamento: 0,
+            lsp_req_definizione: 0,
+            lsp_riavvii: BTreeMap::new(),
+            lsp_diagnostics: BTreeMap::new(),
+            outline: Vec::new(),
+            mostra_outline: true,
+            completamento: None,
+
+            scheduler: BuildScheduler::default(),
+            canceller: None,
+            profilo,
+            motore,
+            radice_build: None,
+            impronta_bib: None,
+
+            pdf_worker,
+            pdf_generation: 0,
+            pdf_artifacts: None,
+            pdf_hash: None,
+            pdf_pagine: Vec::new(),
+            pdf_layout: None,
+            pagine_pdf: HashMap::new(),
+            pagine_richieste: HashSet::new(),
+            zoom_milli: ZOOM_MILLI_100,
+            pdf_scroll: PdfScroll::default(),
+            pdf_cursor: None,
+            pdf_cursor_pannello: None,
+            menu_pdf: None,
+            overlay: None,
+            overlay_token: 0,
+            pagina_corrente: 0,
+            total_pages: 0,
+            errore_pdf,
+            layout: crate::ui::layout::LayoutState::default(),
+        };
+        app.aggiorna_stato_lsp();
+        (app, Task::batch([task_pdf, task_lsp]))
     }
 
     pub fn title(&self) -> String {
@@ -272,7 +412,28 @@ impl Telchar {
             Subscription::none()
         };
 
-        Subscription::batch([sub_tastiera, sub_layout])
+        // Il campo di testo della barra di ricerca cattura `Esc`: qui lo si intercetta comunque
+        // (qualunque sia lo stato dell'evento) finche' la barra e' aperta.
+        let sub_esc_ricerca = if self.ricerca.visibile {
+            event::listen_with(|evento, _stato, _id| match evento {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::Command(Command::CloseFind)),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
+
+        // Osservatore del file system sulla cartella del progetto.
+        let sub_fs = match &self.progetto {
+            Some(p) => watcher::subscription(p.dir().to_path_buf())
+                .map(|e| Message::Io(IoMessage::Fs(e))),
+            None => Subscription::none(),
+        };
+
+        Subscription::batch([sub_tastiera, sub_layout, sub_esc_ricerca, sub_fs])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -284,8 +445,8 @@ impl Telchar {
             Message::Pdf(m) => self.update_pdf(m),
             Message::Lsp(m) => self.update_lsp(m),
             Message::Layout(msg) => {
-            self.layout.update(msg, self.mostra_outline);
-            Task::none()
+                self.layout.update(msg, self.mostra_outline);
+                Task::none()
             }
         }
     }
@@ -294,23 +455,15 @@ impl Telchar {
     pub(crate) fn chiudi_menu(&mut self) {
         self.menu_editor = None;
         self.menu_pdf = None;
-        self.menu_opzioni = false;
         self.completamento = None;
     }
 
-    fn apri_file_config_cwl(&mut self, path: PathBuf) -> Task<Message> {
-        self.chiudi_menu();
-        if let Some(cartella) = path.parent() {
-            let _ = std::fs::create_dir_all(cartella);
+    /// Cambia profilo (per nome) e riporta il motore a quello del profilo.
+    fn seleziona_profilo(&mut self, nome: &str) {
+        if let Some(p) = self.impostazioni.profile(nome) {
+            self.profilo = p.name.clone();
+            self.motore = p.engine;
         }
-        let testo = std::fs::read_to_string(&path).unwrap_or_default();
-        self.contenuto = text_editor::Content::with_text(&testo);
-        crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
-        self.file_corrente = Some(path.clone());
-        self.modificato = false;
-        self.stato = format!("Modifica configurazione CWL: {}", path.display());
-        self.lsp_apri_documento(path, testo);
-        Task::none()
     }
 
     fn update_command(&mut self, comando: Command) -> Task<Message> {
@@ -320,16 +473,12 @@ impl Telchar {
             Command::Save => self.salva_file(),
             Command::Build => self.avvia_build(),
             Command::BuildWith(nome) => {
-                if let Some(preset) = Preset::from_name(&nome) {
-                    self.profilo = preset;
-                }
+                self.seleziona_profilo(&nome);
                 self.avvia_build()
             }
             Command::CancelBuild => self.annulla_build(),
             Command::SelectProfile(nome) => {
-                if let Some(preset) = Preset::from_name(&nome) {
-                    self.profilo = preset;
-                }
+                self.seleziona_profilo(&nome);
                 Task::none()
             }
             Command::SelectEngine(motore) => {
@@ -370,14 +519,42 @@ impl Telchar {
             }
             Command::CompletionAccept => self.completamento_accetta(),
             Command::CompletionSelect(posizione) => self.completamento_seleziona(posizione),
-            Command::EditSupersede => self.apri_file_config_cwl(self.cwl.supersede_path.clone()),
-            Command::EditScores => self.apri_file_config_cwl(self.cwl.scores_path.clone()),
-            Command::ToggleOptionsMenu => {
-                let aperto = self.menu_opzioni;
-                self.chiudi_menu();
-                self.menu_opzioni = !aperto;
+
+            // --- schede e progetto ---
+            Command::SwitchTab(i) => self.attiva_scheda(i),
+            Command::CloseTab(i) => self.chiudi_scheda(i),
+            Command::CloseActiveTab => self.chiudi_scheda(self.scheda_attiva),
+            Command::NextTab => {
+                let n = self.schede.len().max(1);
+                self.attiva_scheda((self.scheda_attiva + 1) % n)
+            }
+            Command::PrevTab => {
+                let n = self.schede.len().max(1);
+                self.attiva_scheda((self.scheda_attiva + n - 1) % n)
+            }
+            Command::OpenProjectFile(path) => self.apri_file_progetto(path),
+            Command::GoToSource(posizione) => self.vai_a_sorgente(posizione),
+            Command::ShowOutlinePanel => {
+                self.pannello = PannelloLaterale::Outline;
                 Task::none()
             }
+            Command::ShowFilesPanel => {
+                self.pannello = PannelloLaterale::File;
+                Task::none()
+            }
+
+            // --- ricerca e sostituzione ---
+            Command::OpenFind => self.apri_ricerca(false),
+            Command::OpenReplace => self.apri_ricerca(true),
+            Command::CloseFind => self.chiudi_ricerca(),
+            Command::FindNext => self.cerca(true),
+            Command::FindPrev => self.cerca(false),
+            Command::ReplaceOne => self.sostituisci_corrente(),
+            Command::ReplaceAll => self.sostituisci_tutto(),
+
+            // --- modifica esterna ---
+            Command::ReloadExternal => self.conflitto_ricarica(),
+            Command::IgnoreExternal => self.conflitto_ignora(),
         }
     }
 }

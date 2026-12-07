@@ -18,8 +18,6 @@ pub struct CwlState {
     pub supersede: Vec<String>,
     /// Punteggi `[override]` e frecency `[frequent]` da `scores.tcwl`.
     pub scores: ScoresConfig,
-    /// Percorso su disco di `supersede.tcwl`.
-    pub supersede_path: PathBuf,
     /// Percorso su disco di `scores.tcwl`.
     pub scores_path: PathBuf,
     /// Token per accorpare le scritture di `scores.tcwl` con debounce.
@@ -31,22 +29,16 @@ impl CwlState {
     /// utente di default se non esistono ancora.
     pub fn load() -> Self {
         let config_dir = cartella_config_utente();
-        let dict_dirs = cartelle_dizionari(&config_dir);
-
         let supersede_path = config_dir.join("supersede.tcwl");
         let scores_path = config_dir.join("scores.tcwl");
 
-        let supersede_iniziale = trova_file_dizionario(&dict_dirs, "supersede")
-            .and_then(|p| read_to_string_opt(&p).ok().flatten())
-            .unwrap_or_else(|| DEFAULT_SUPERSEDE.to_string());
-
-        let _ = create_if_missing(&supersede_path, &supersede_iniziale);
+        let _ = create_if_missing(&supersede_path, DEFAULT_SUPERSEDE);
         let _ = create_if_missing(&scores_path, DEFAULT_SCORES);
 
         let supersede_text = read_to_string_opt(&supersede_path)
             .ok()
             .flatten()
-            .unwrap_or(supersede_iniziale);
+            .unwrap_or_else(|| DEFAULT_SUPERSEDE.to_string());
         let supersede = parse_supersede(&supersede_text).commands;
 
         let scores_text = read_to_string_opt(&scores_path)
@@ -55,6 +47,7 @@ impl CwlState {
             .unwrap_or_else(|| DEFAULT_SCORES.to_string());
         let scores = ScoresConfig::parse(&scores_text);
 
+        let dict_dirs = cartelle_dizionari(&config_dir);
         let mut caricati = HashSet::new();
         let base_entries = carica_dizionario_ricorsivo(&dict_dirs, "latex-core", &mut caricati);
 
@@ -64,27 +57,8 @@ impl CwlState {
             dict_dirs,
             supersede,
             scores,
-            supersede_path,
             scores_path,
             save_token: 0,
-        }
-    }
-
-    /// Ricarica `supersede.tcwl` o `scores.tcwl` se `path` corrisponde a uno dei due file utente.
-    /// Restituisce `true` se il file e' stato ricaricato.
-    pub fn ricarica_se_file_utente(&mut self, path: &Path) -> bool {
-        if path == self.supersede_path {
-            if let Ok(Some(testo)) = read_to_string_opt(&self.supersede_path) {
-                self.supersede = parse_supersede(&testo).commands;
-            }
-            true
-        } else if path == self.scores_path {
-            if let Ok(Some(testo)) = read_to_string_opt(&self.scores_path) {
-                self.scores = ScoresConfig::parse(&testo);
-            }
-            true
-        } else {
-            false
         }
     }
 
@@ -141,7 +115,7 @@ impl Drop for CwlState {
     }
 }
 
-fn cartella_config_utente() -> PathBuf {
+pub(crate) fn cartella_config_utente() -> PathBuf {
     #[cfg(target_os = "windows")]
     if let Some(appdata) = std::env::var_os("APPDATA") {
         return PathBuf::from(appdata).join("telchar");

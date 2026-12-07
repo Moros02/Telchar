@@ -2,7 +2,7 @@
 //! Outline, fusione delle diagnostiche, ranking a 4 fasce (dizionari `.tcwl` + CST + `texlab`
 //! + `supersede.tcwl` + `scores.tcwl`) e Go to Definition.
 
-use crate::app::{CompletionState, LspEventMsg, Message, Telchar};
+use crate::app::{CompletionState, LspEventMsg, LspSlot, Message, ServerId, Telchar};
 use crate::editor::metriche;
 use crate::editor::sintassi::offset_cursore_byte;
 use iced::futures::stream::{self, Stream};
@@ -15,11 +15,12 @@ use telchar_core::cwl::{
     arg_kind, merge_and_rank, now_unix_secs, LocalSources, RankInput, RankOptions, RankedCandidate,
 };
 use telchar_core::{
-    merge_diagnostics, CompletionCandidate, CompletionCategory, Diagnostic, DocumentZone,
-    SyntaxContext,
+    merge_diagnostics, normalize_path, CompletionCandidate, CompletionCategory, Diagnostic,
+    DiagnosticSource, DocumentZone, SyntaxContext, ToolPaths,
 };
 use telchar_lsp::{
-    EventReceiver, LspClient, LspEvent, LspRequest, LspServerSpec, Position, TextChange,
+    ltex_spec, texlab_spec, EventReceiver, LspClient, LspEvent, LspRequest, Position, TextChange,
+    LTEX_LINGUA_PREDEFINITA,
 };
 
 /// Attesa dopo l'ultima modifica prima di inviare `didChange`.
@@ -125,19 +126,29 @@ const COMANDI_DUE_ARGOMENTI: &[&str] = &[
 /// Percorso usato presso texlab per un buffer nuovo non ancora salvato, cosi' il completamento
 /// funziona dal primo istante. Sta in una cartella dedicata (non direttamente in `temp`) perche'
 /// la sua cartella diventa il `rootUri` e texlab la scansiona.
-fn percorso_senza_titolo() -> PathBuf {
+pub(crate) fn percorso_senza_titolo() -> PathBuf {
     let cartella = std::env::temp_dir().join("telchar_senza_titolo");
     let _ = std::fs::create_dir_all(&cartella);
     cartella.join("senza_titolo.tex")
 }
 
-fn flusso_eventi(rx: EventReceiver) -> impl Stream<Item = LspEvent> {
-    stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) })
+fn flusso_eventi(id: ServerId, rx: EventReceiver) -> impl Stream<Item = (ServerId, LspEvent)> {
+    stream::unfold(rx, move |mut rx| async move { rx.recv().await.map(|e| ((id, e), rx)) })
+}
+
+/// Server da avviare: texlab sempre; ltex-ls solo se `Settings.paths.ltex` e' configurato.
+fn server_configurati(paths: &ToolPaths) -> Vec<ServerId> {
+    let mut v = vec![ServerId::Texlab];
+    if paths.ltex.is_some() {
+        v.push(ServerId::Ltex);
+    }
+    v
 }
 
 // ------------------------------------------------------------------ funzioni pure
 
 /// Percorso relativo a `base` (separatori `/`); se non e' sotto `base` resta com'e'.
+#[allow(dead_code)]
 fn relativo_a(base: Option<&Path>, path: &Path) -> String {
     let relativo = match base {
         Some(b) => path.strip_prefix(b).unwrap_or(path),
@@ -236,16 +247,6 @@ fn dentro_argomento_ambiente(linea: &str, da_col: usize) -> bool {
     }
 }
 
-fn dentro_solo_begin(linea: &str, da_col: usize) -> bool {
-    match prima_del_cursore(linea, da_col).strip_suffix('{') {
-        Some(senza_graffa) => {
-            let p = senza_graffa.strip_suffix('*').unwrap_or(senza_graffa);
-            p.ends_with("\\begin")
-        }
-        None => false,
-    }
-}
-
 /// Dopo il cursore c'e' gia' la `}` che chiude l'argomento? Si salta quanto resta del token e le
 /// eventuali altre chiavi separate da virgola (`\cite{ro|, b}` e' gia' chiuso).
 fn graffa_gia_chiusa(dopo: &str) -> bool {
@@ -281,16 +282,13 @@ fn filtra_visibili(candidati: &[RankedCandidate], prefisso: &str) -> Vec<usize> 
 /// Testo finale da inserire, di quanti caratteri portare il cursore a sinistra dopo l'incolla
 /// (per metterlo dentro le graffe) e se conviene riaprire subito il completamento
 /// (`\begin{|}` -> ambienti, `\cite{|}` -> chiavi). Non duplica graffe o backslash gia' presenti.
-/// Testo finale da inserire, di quanti caratteri portare il cursore a sinistra dopo l'incolla
-/// (per metterlo dentro le graffe), se consumare una `}` gia' presente dopo il cursore,
-/// e se conviene riaprire subito il completamento (`\begin{|}` -> ambienti, `\cite{|}` -> chiavi).
 fn prepara_inserimento(
     candidato: &CompletionCandidate,
     cursor_back_dizionario: usize,
     linea: &str,
     da_col: usize,
     col_cursore: usize,
-) -> (String, usize, bool, bool) {
+) -> (String, usize, bool) {
     let mut testo = candidato.insert_text.clone();
     let prima_di_da = prima_del_cursore(linea, da_col);
     let parte_da_backslash = linea
@@ -310,32 +308,10 @@ fn prepara_inserimento(
 
     // Dentro `\begin{...}`, `\cite{...}`: si chiude la `}` solo se manca.
     if dentro_argomento_graffa(linea, da_col) {
-        let gia_chiusa = graffa_gia_chiusa(dopo_cursore);
-        let env = candidato.insert_text.trim_end_matches('}').to_string();
-
-        if candidato.category == CompletionCategory::Environment
-            && dentro_solo_begin(linea, da_col)
-        {
-            let chiusura = format!("\n\n\\end{{{env}}}");
-            let sposta_sx = chiusura.chars().count() - 1;
-            if !gia_chiusa {
-                if !testo.ends_with('}') {
-                    testo.push('}');
-                }
-                testo.push_str(&chiusura);
-                return (testo, sposta_sx, false, false);
-            } else if dopo_cursore.starts_with('}') {
-                // La `}` era gia' chiusa subito dopo il token (`\begin{eq|}`):
-                // consumiamo la `}` esistente e scriviamo `equation}\n\n\end{equation}`.
-                testo = format!("{env}}}{chiusura}");
-                return (testo, sposta_sx, true, false);
-            }
-        }
-
-        if !testo.ends_with('}') && !gia_chiusa {
+        if !testo.ends_with('}') && !graffa_gia_chiusa(dopo_cursore) {
             testo.push('}');
         }
-        return (testo, 0, false, false);
+        return (testo, 0, false);
     }
 
     // Se il dizionario `.tcwl` ha gia' generato segnaposto e `cursor_back` (es. `\frac{}{}`),
@@ -345,7 +321,7 @@ fn prepara_inserimento(
             if let Some(prima_graffa) = testo.find('{') {
                 testo.truncate(prima_graffa);
             }
-            return (testo, 0, false, false);
+            return (testo, 0, false);
         }
         let base = testo
             .split('{')
@@ -353,7 +329,7 @@ fn prepara_inserimento(
             .unwrap_or(&testo)
             .trim_start_matches('\\');
         let riapri = COMANDI_CON_ARGOMENTO.contains(&base);
-        return (testo, cursor_back_dizionario, false, riapri);
+        return (testo, cursor_back_dizionario, riapri);
     }
 
     // Ripiego per candidati LSP privi di segnaposto `.tcwl`: si aggiungono `{}` / `{}{}`.
@@ -364,32 +340,95 @@ fn prepara_inserimento(
         let base = testo.trim_start_matches('\\').to_string();
         if COMANDI_DUE_ARGOMENTI.contains(&base.as_str()) {
             testo.push_str("{}{}");
-            return (testo, 3, false, false);
+            return (testo, 3, false);
         }
         if COMANDI_UN_ARGOMENTO.contains(&base.as_str()) {
             let riapri = COMANDI_CON_ARGOMENTO.contains(&base.as_str());
             testo.push_str("{}");
-            return (testo, 1, false, riapri);
+            return (testo, 1, riapri);
         }
     }
 
-    (testo, 0, false, false)
+    (testo, 0, false)
 }
 
 impl Telchar {
     // -------------------------------------------------------------- avvio
 
-    /// Avvia il client LSP (texlab) e collega lo stream dei suoi eventi al ciclo di iced.
-    pub(crate) fn avvia_lsp() -> (Option<LspClient>, Task<Message>) {
-        let (client, rx) = LspClient::spawn(LspServerSpec::texlab(), None);
-        let task = Task::run(flusso_eventi(rx), |e| Message::Lsp(LspEventMsg::Evento(e)));
-        (Some(client), task)
+    /// Avvia i server configurati e collega i loro flussi di eventi al ciclo di iced.
+    pub(crate) fn avvia_lsp(paths: &ToolPaths) -> (Vec<LspSlot>, Task<Message>) {
+        let mut slot = Vec::new();
+        let mut compiti = Vec::new();
+        for id in server_configurati(paths) {
+            let (s, t) = Self::avvia_server(id, paths);
+            slot.push(s);
+            compiti.push(t);
+        }
+        (slot, Task::batch(compiti))
     }
 
+    pub(crate) fn avvia_server(id: ServerId, paths: &ToolPaths) -> (LspSlot, Task<Message>) {
+        let spec = match id {
+            ServerId::Texlab => texlab_spec(paths.texlab.as_deref()),
+            ServerId::Ltex => ltex_spec(paths.ltex.as_deref(), LTEX_LINGUA_PREDEFINITA),
+        };
+        let (client, rx) = LspClient::spawn(spec, None);
+        let task = Task::run(flusso_eventi(id, rx), |(id, e)| {
+            Message::Lsp(LspEventMsg::Evento(id, e))
+        });
+        (LspSlot { id, client }, task)
+    }
+
+    pub(crate) fn texlab_attivo(&self) -> bool {
+        self.lsp.iter().any(|s| s.id == ServerId::Texlab)
+    }
+
+    /// Sincronizzazione (`didOpen/didChange/didSave/didClose`) a tutti i server; completamento,
+    /// definizione e simboli solo a texlab (ltex-ls fornisce solo diagnostiche).
     pub(crate) fn lsp_invia(&self, richiesta: LspRequest) {
-        if let Some(client) = &self.lsp {
-            client.send(richiesta);
+        let solo_texlab = matches!(
+            richiesta,
+            LspRequest::Completion { .. }
+                | LspRequest::Definition { .. }
+                | LspRequest::DocumentSymbols { .. }
+        );
+        for slot in &self.lsp {
+            if !solo_texlab || slot.id == ServerId::Texlab {
+                slot.client.send(richiesta.clone());
+            }
         }
+    }
+
+    fn lsp_invia_a(&self, server: ServerId, richiesta: LspRequest) {
+        if let Some(slot) = self.lsp.iter().find(|s| s.id == server) {
+            slot.client.send(richiesta);
+        }
+    }
+
+    pub(crate) fn aggiorna_stato_lsp(&mut self) {
+        self.lsp_stato = if self.lsp_stati.is_empty() {
+            "LSP: -".to_string()
+        } else {
+            let nomi: Vec<String> = self.lsp_stati.values().cloned().collect();
+            format!("LSP: {}", nomi.join(" | "))
+        };
+    }
+
+    /// Sostituisce l'intero testo di un documento gia' aperto (ricarica esterna di una scheda
+    /// non attiva).
+    pub(crate) fn lsp_invia_testo(&mut self, path: &Path, testo: String) {
+        if !self.lsp_aperti.contains(path) {
+            return;
+        }
+        self.lsp_version += 1;
+        self.lsp_invia(LspRequest::DidChange {
+            path: path.to_path_buf(),
+            version: self.lsp_version,
+            changes: vec![TextChange {
+                range: None,
+                text: testo,
+            }],
+        });
     }
 
     /// Garantisce che esista un documento aperto presso texlab anche se il file non e' ancora
@@ -398,7 +437,9 @@ impl Telchar {
         if let Some(path) = &self.lsp_doc {
             return Some(path.clone());
         }
-        self.lsp.as_ref()?;
+        if self.lsp.is_empty() {
+            return None;
+        }
         let path = self
             .file_corrente
             .clone()
@@ -410,7 +451,7 @@ impl Telchar {
 
     pub(crate) fn update_lsp(&mut self, messaggio: LspEventMsg) -> Task<Message> {
         match messaggio {
-            LspEventMsg::Evento(evento) => self.evento_lsp(evento),
+            LspEventMsg::Evento(server, evento) => self.evento_lsp(server, evento),
             LspEventMsg::DebounceScaduto(token) => {
                 if token == self.lsp_edit_token {
                     self.lsp_flush();
@@ -425,23 +466,44 @@ impl Telchar {
         }
     }
 
-    fn evento_lsp(&mut self, evento: LspEvent) -> Task<Message> {
+    /// Il percorso con cui una diagnostica va mostrata: assoluto e normalizzato; `None` per il
+    /// documento senza nome (il suo percorso e' un file temporaneo).
+    fn file_per_diagnostica(&self, path: &Path) -> Option<PathBuf> {
+        if path == percorso_senza_titolo() {
+            None
+        } else {
+            Some(normalize_path(path))
+        }
+    }
+
+    fn evento_lsp(&mut self, server: ServerId, evento: LspEvent) -> Task<Message> {
         match evento {
-            LspEvent::Ready { server } => {
-                self.lsp_stato = format!("LSP: {server}");
+            LspEvent::Ready { server: nome } => {
+                self.lsp_stati.insert(server, nome);
+                self.aggiorna_stato_lsp();
                 Task::none()
             }
             LspEvent::Unavailable { reason } => {
-                self.lsp = None;
-                self.lsp_stato = "LSP: non disponibile".into();
-                self.stato = format!("LSP: {reason}");
+                self.lsp.retain(|s| s.id != server);
+                self.lsp_stati
+                    .insert(server, format!("{} non disponibile", server.nome()));
+                self.aggiorna_stato_lsp();
+                self.stato = format!("{}: {reason}", server.nome());
                 Task::none()
             }
             LspEvent::Diagnostics { path, diagnostics } => {
+                let file = self.file_per_diagnostica(&path);
+                let mut diagnostics = diagnostics;
+                for d in &mut diagnostics {
+                    d.file = file.clone();
+                    if server == ServerId::Ltex {
+                        d.source = DiagnosticSource::Spelling;
+                    }
+                }
                 if diagnostics.is_empty() {
-                    self.lsp_diagnostics.remove(&path);
+                    self.lsp_diagnostics.remove(&(server, path));
                 } else {
-                    self.lsp_diagnostics.insert(path, diagnostics);
+                    self.lsp_diagnostics.insert((server, path), diagnostics);
                 }
                 self.ricalcola_diagnostiche();
                 Task::none()
@@ -476,22 +538,43 @@ impl Telchar {
                     }
                 }
             }
-            LspEvent::ServerExited { server, restart } => {
-                self.lsp = None;
-                if restart && self.lsp_riavvii < MAX_RIAVVII {
-                    self.lsp_riavvii += 1;
-                    self.lsp_stato =
-                        format!("LSP: {server} riavviato ({}/{MAX_RIAVVII})", self.lsp_riavvii);
-                    let (client, task) = Self::avvia_lsp();
-                    self.lsp = client;
-                    // Il nuovo server non conosce il documento: lo si riapre.
-                    if let Some(path) = self.lsp_doc.take() {
-                        let testo = self.contenuto.text();
-                        self.lsp_apri_documento(path, testo);
+            LspEvent::ServerExited { server: nome, restart } => {
+                self.lsp.retain(|s| s.id != server);
+                // Le diagnostiche di un server caduto non sono piu' affidabili.
+                self.lsp_diagnostics.retain(|(s, _), _| *s != server);
+                self.ricalcola_diagnostiche();
+                let riavvii = self.lsp_riavvii.entry(server).or_insert(0);
+                if restart && *riavvii < MAX_RIAVVII {
+                    *riavvii += 1;
+                    let n = *riavvii;
+                    self.lsp_stati
+                        .insert(server, format!("{nome} riavviato ({n}/{MAX_RIAVVII})"));
+                    self.aggiorna_stato_lsp();
+                    let paths = self.impostazioni.paths.clone();
+                    let (slot, task) = Self::avvia_server(server, &paths);
+                    self.lsp.push(slot);
+                    // Il nuovo server non conosce i documenti: si riaprono tutti.
+                    let aperti: Vec<PathBuf> = self.lsp_aperti.iter().cloned().collect();
+                    for path in aperti {
+                        if let Some(testo) = self.testo_per_percorso(&path) {
+                            self.lsp_version += 1;
+                            self.lsp_invia_a(
+                                server,
+                                LspRequest::DidOpen {
+                                    path,
+                                    text: testo,
+                                    version: self.lsp_version,
+                                },
+                            );
+                        }
+                    }
+                    if server == ServerId::Texlab {
+                        self.lsp_richiedi_simboli();
                     }
                     task
                 } else {
-                    self.lsp_stato = format!("LSP: {server} terminato");
+                    self.lsp_stati.insert(server, format!("{nome} terminato"));
+                    self.aggiorna_stato_lsp();
                     Task::none()
                 }
             }
@@ -501,30 +584,67 @@ impl Telchar {
 
     // -------------------------------------------------------------- sincronizzazione
 
-    /// Apre il documento presso il server (chiudendo il precedente) e chiede l'Outline.
+    /// Apre il documento presso i server (se gia' aperto, lo risincronizza per intero), lo rende
+    /// il documento attivo e chiede l'Outline. Gli altri documenti restano aperti: le schede.
     pub(crate) fn lsp_apri_documento(&mut self, path: PathBuf, testo: String) {
-        self.lsp_chiudi_documento();
-        self.lsp_version = 1;
+        self.lsp_version += 1;
+        let richiesta = if self.lsp_aperti.insert(path.clone()) {
+            LspRequest::DidOpen {
+                path: path.clone(),
+                text: testo,
+                version: self.lsp_version,
+            }
+        } else {
+            LspRequest::DidChange {
+                path: path.clone(),
+                version: self.lsp_version,
+                changes: vec![TextChange {
+                    range: None,
+                    text: testo,
+                }],
+            }
+        };
+        self.lsp_invia(richiesta);
         self.lsp_sporco = false;
         self.lsp_edit_token += 1;
-        self.lsp_doc = Some(path.clone());
-        self.lsp_invia(LspRequest::DidOpen {
-            path,
-            text: testo,
-            version: self.lsp_version,
-        });
+        self.lsp_doc = Some(path);
         self.lsp_richiedi_simboli();
     }
 
-    pub(crate) fn lsp_chiudi_documento(&mut self) {
-        if let Some(vecchio) = self.lsp_doc.take() {
+    /// Rende attivo presso i server il documento della scheda attiva (aprendolo se serve).
+    pub(crate) fn lsp_sincronizza_attiva(&mut self) {
+        if self.lsp.is_empty() {
+            return;
+        }
+        let path = self
+            .file_corrente
+            .clone()
+            .unwrap_or_else(percorso_senza_titolo);
+        if self.lsp_aperti.contains(&path) {
+            self.lsp_sporco = false;
+            self.lsp_edit_token += 1;
+            self.lsp_doc = Some(path);
+            self.lsp_richiedi_simboli();
+        } else {
+            let testo = self.contenuto.text();
+            self.lsp_apri_documento(path, testo);
+        }
+    }
+
+    /// Chiude `path` presso i server (chiusura di una scheda) e ne scarta le diagnostiche.
+    pub(crate) fn lsp_chiudi_path(&mut self, path: &Path) {
+        if self.lsp_aperti.remove(path) {
             self.lsp_invia(LspRequest::DidClose {
-                path: vecchio.clone(),
+                path: path.to_path_buf(),
             });
-            self.lsp_diagnostics.remove(&vecchio);
+            self.lsp_diagnostics.retain(|(_, p), _| p != path);
+            self.ricalcola_diagnostiche();
+        }
+        if self.lsp_doc.as_deref() == Some(path) {
+            self.lsp_doc = None;
+            self.lsp_sporco = false;
             self.outline.clear();
             self.completamento = None;
-            self.ricalcola_diagnostiche();
         }
     }
 
@@ -567,15 +687,18 @@ impl Telchar {
     }
 
     /// Dopo un salvataggio: `didSave` se il documento e' gia' aperto, altrimenti lo si apre
-    /// (primo salvataggio di un file senza nome, o "salva con nome").
+    /// (primo salvataggio di un file senza nome, o "salva con nome"); in quel caso il documento
+    /// temporaneo del buffer senza nome si chiude.
     pub(crate) fn lsp_dopo_salvataggio(&mut self, path: &Path) {
-        let stesso = self.lsp_doc.as_deref() == Some(path);
-        if stesso {
-            self.lsp_flush();
+        if self.lsp_aperti.contains(path) {
+            if self.lsp_doc.as_deref() == Some(path) {
+                self.lsp_flush();
+            }
             self.lsp_invia(LspRequest::DidSave {
                 path: path.to_path_buf(),
             });
         } else {
+            self.lsp_chiudi_path(&percorso_senza_titolo());
             let testo = self.contenuto.text();
             self.lsp_apri_documento(path.to_path_buf(), testo);
         }
@@ -604,25 +727,14 @@ impl Telchar {
             .map(Path::to_path_buf)
     }
 
-    /// Ricostruisce la vista unificata: errori della build per primi, poi gli avvisi live.
+    /// Ricostruisce la vista unificata: errori della build per primi, poi le diagnostiche live
+    /// (texlab e ortografia). `Diagnostic.file` e' gia' assoluto e normalizzato.
     pub(crate) fn ricalcola_diagnostiche(&mut self) {
-        let base = self.cartella_base();
-        // Buffer senza nome: l'unico documento aperto e' il file temporaneo, quindi le voci
-        // restano senza file (e cliccabili) invece di mostrare il percorso temporaneo.
-        let senza_titolo = self.file_corrente.is_none();
-        let mut live: Vec<Diagnostic> = Vec::new();
-        for (path, diagnostiche) in &self.lsp_diagnostics {
-            let relativo = relativo_a(base.as_deref(), path);
-            for d in diagnostiche {
-                let mut d = d.clone();
-                d.file = if senza_titolo {
-                    None
-                } else {
-                    Some(relativo.clone())
-                };
-                live.push(d);
-            }
-        }
+        let live: Vec<Diagnostic> = self
+            .lsp_diagnostics
+            .values()
+            .flat_map(|v| v.iter().cloned())
+            .collect();
         self.diagnostics = merge_diagnostics(&self.build_diagnostics, &live);
     }
 
@@ -630,7 +742,7 @@ impl Telchar {
 
     pub(crate) fn vai_a_definizione(&mut self) -> Task<Message> {
         self.chiudi_menu();
-        if self.lsp.is_none() {
+        if !self.texlab_attivo() {
             self.stato = "Definizione: LSP non disponibile".into();
             return Task::none();
         }
@@ -773,7 +885,7 @@ impl Telchar {
             }
         }
 
-        if self.lsp.is_none() {
+        if !self.texlab_attivo() {
             if esplicito && self.completamento.is_none() {
                 self.stato = "Completamento: nessun suggerimento (texlab non disponibile)".into();
             }
@@ -907,7 +1019,7 @@ impl Telchar {
 
         // Quando l'LSP non e' attivo il ricalcolo locale in memoria e' istantaneo e riordina
         // dinamicamente `Supersede` / `PrefixMatch` / `SubstringMatch` al cambiare del prefisso.
-        if self.lsp.is_none() {
+        if !self.texlab_attivo() {
             let locali = self.ranka_candidati_contestuali(&contesto, &[], prefisso, false);
             if locali.is_empty() {
                 return;
@@ -971,7 +1083,7 @@ impl Telchar {
         }
         let digitato = linea.get(da_col..colonna).unwrap_or("");
         let da_cancellare = digitato.chars().count();
-        let (testo, sposta_sx, consuma_graffa_dopo, riapri) = prepara_inserimento(
+        let (testo, sposta_sx, riapri) = prepara_inserimento(
             &ranked.candidate,
             ranked.cursor_back,
             &linea,
@@ -1003,13 +1115,6 @@ impl Telchar {
                 &mut self.syntax,
                 &mut self.contenuto,
                 Action::Edit(Edit::Backspace),
-            );
-        }
-        if consuma_graffa_dopo {
-            crate::editor::sintassi::esegui_azione_con_sintassi(
-                &mut self.syntax,
-                &mut self.contenuto,
-                Action::Edit(Edit::Delete),
             );
         }
         crate::editor::sintassi::esegui_azione_con_sintassi(
@@ -1145,90 +1250,86 @@ mod tests {
         assert!(!graffa_gia_chiusa("\\textbf{x}"));
     }
 
-#[test]
+    #[test]
     fn inserimento_comando_con_un_argomento() {
         let c = comando("section");
-        let (t, sx, consuma, riapri) = prepara_inserimento(&c, 0, "\\sec", 0, 4);
-        assert_eq!((t.as_str(), sx, consuma, riapri), ("\\section{}", 1, false, false));
+        let (t, sx, riapri) = prepara_inserimento(&c, 0, "\\sec", 0, 4);
+        assert_eq!((t.as_str(), sx, riapri), ("\\section{}", 1, false));
     }
 
     #[test]
     fn inserimento_comando_con_due_argomenti() {
         let c = comando("frac");
-        let (t, sx, _, _) = prepara_inserimento(&c, 0, "x = \\fr", 4, 7);
+        let (t, sx, _) = prepara_inserimento(&c, 0, "x = \\fr", 4, 7);
         assert_eq!((t.as_str(), sx), ("\\frac{}{}", 3));
     }
 
     #[test]
     fn inserimento_da_dizionario_con_cursor_back() {
         let c = cand("\\frac{num}{den}", "\\frac{}{}", CompletionCategory::Command);
-        let (t, sx, _, riapri) = prepara_inserimento(&c, 3, "x = \\fr", 4, 7);
+        let (t, sx, riapri) = prepara_inserimento(&c, 3, "x = \\fr", 4, 7);
         assert_eq!((t.as_str(), sx, riapri), ("\\frac{}{}", 3, false));
 
         let beg = cand("\\begin{env}", "\\begin{}", CompletionCategory::Command);
-        let (t, sx, _, riapri) = prepara_inserimento(&beg, 1, "\\beg", 0, 4);
+        let (t, sx, riapri) = prepara_inserimento(&beg, 1, "\\beg", 0, 4);
         assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
     }
 
     #[test]
     fn inserimento_begin_riapre_gli_ambienti() {
         let c = comando("begin");
-        let (t, sx, _, riapri) = prepara_inserimento(&c, 0, "\\beg", 0, 4);
+        let (t, sx, riapri) = prepara_inserimento(&c, 0, "\\beg", 0, 4);
         assert_eq!((t.as_str(), sx, riapri), ("\\begin{}", 1, true));
     }
 
     #[test]
     fn inserimento_comando_senza_argomenti_noti() {
-        let (t, sx, _, riapri) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
+        let (t, sx, riapri) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
         assert_eq!((t.as_str(), sx, riapri), ("\\alpha", 0, false));
     }
 
     #[test]
     fn inserimento_non_duplica_la_graffa_aperta() {
-        let (t, sx, _, _) = prepara_inserimento(&comando("section"), 0, "\\sec{x}", 0, 4);
+        let (t, sx, _) = prepara_inserimento(&comando("section"), 0, "\\sec{x}", 0, 4);
         assert_eq!((t.as_str(), sx), ("\\section", 0));
 
         let c_dict = cand("\\section{title}", "\\section{}", CompletionCategory::Command);
-        let (t, sx, _, _) = prepara_inserimento(&c_dict, 1, "\\sec{x}", 0, 4);
+        let (t, sx, _) = prepara_inserimento(&c_dict, 1, "\\sec{x}", 0, 4);
         assert_eq!((t.as_str(), sx), ("\\section", 0));
     }
 
     #[test]
     fn inserimento_non_duplica_il_backslash() {
+        // L'intervallo del server parte dopo il `\` gia' digitato e il testo lo riporta.
         let c = cand("\\section", "\\section", CompletionCategory::Command);
-        let (t, sx, _, _) = prepara_inserimento(&c, 0, "\\sec", 1, 4);
+        let (t, sx, _) = prepara_inserimento(&c, 0, "\\sec", 1, 4);
         assert_eq!((t.as_str(), sx), ("section{}", 1));
-        let (t, _, _, _) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
+        // Intervallo dal backslash e testo senza: lo si rimette.
+        let (t, _, _) = prepara_inserimento(&comando("alpha"), 0, "\\al", 0, 3);
         assert_eq!(t, "\\alpha");
     }
 
     #[test]
     fn inserimento_chiave_chiude_la_graffa_solo_se_manca() {
         let chiave = cand("rossi2020", "rossi2020", CompletionCategory::Citation);
-        let (t, sx, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros", 6, 9);
+        let (t, sx, _) = prepara_inserimento(&chiave, 0, "\\cite{ros", 6, 9);
         assert_eq!((t.as_str(), sx), ("rossi2020}", 0));
-        let (t, _, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros}", 6, 9);
+        let (t, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ros}", 6, 9);
         assert_eq!(t, "rossi2020");
-        let (t, _, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ro, b}", 6, 8);
+        let (t, _, _) = prepara_inserimento(&chiave, 0, "\\cite{ro, b}", 6, 8);
         assert_eq!(t, "rossi2020");
     }
 
     #[test]
     fn inserimento_ambiente_dentro_begin() {
         let amb = cand("figure", "figure", CompletionCategory::Environment);
-        let (t, sx, consuma, _) = prepara_inserimento(&amb, 0, "\\begin{fi", 7, 9);
-        assert_eq!(
-            (t.as_str(), sx, consuma),
-            ("figure}\n\n\\end{figure}", 13, false)
-        );
-        // Dopo `\begin{}` con cursore dentro (`\begin{fi|}`), consuma la `}` esistente e chiude.
-        let (t, sx, consuma, _) = prepara_inserimento(&amb, 0, "\\begin{fi}", 7, 9);
-        assert_eq!(
-            (t.as_str(), sx, consuma),
-            ("figure}\n\n\\end{figure}", 13, true)
-        );
+        let (t, sx, _) = prepara_inserimento(&amb, 0, "\\begin{fi", 7, 9);
+        assert_eq!((t.as_str(), sx), ("figure}", 0));
+        // Dopo `\begin{}` con cursore dentro, la `}` esiste gia'.
+        let (t, _, _) = prepara_inserimento(&amb, 0, "\\begin{fi}", 7, 9);
+        assert_eq!(t, "figure");
     }
-    
+
     #[test]
     fn percorso_del_buffer_senza_nome() {
         let p = percorso_senza_titolo();

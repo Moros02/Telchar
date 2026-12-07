@@ -129,3 +129,69 @@ pub fn stile_divisore(_theme: &Theme, attivo: bool) -> container::Style {
         ..container::Style::default()
     }
 }
+/// Contenitore di una scheda (attiva piu' chiara).
+pub fn contenitore_scheda(_theme: &Theme, attiva: bool) -> container::Style {
+    let sfondo = if attiva {
+        BLU_EDITOR
+    } else {
+        Color::from_rgb(0.23, 0.31, 0.35)
+    };
+    container::Style {
+        background: Some(Background::Color(sfondo)),
+        border: Border {
+            color: if attiva {
+                Color::from_rgb(0x5C as f32 / 255.0, 0x87 as f32 / 255.0, 0x99 as f32 / 255.0)
+            } else {
+                BORDO_SEPARATORE
+            },
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        text_color: Some(TESTO_CHIARO),
+        ..container::Style::default()
+    }
+}
+
+/// Bottoni dentro una scheda (nome e chiusura): trasparenti, evidenziati al passaggio.
+pub fn bottone_scheda(_theme: &Theme, status: button::Status, attiva: bool) -> button::Style {
+    let sfondo = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
+        }
+        _ => None,
+    };
+    button::Style {
+        background: sfondo,
+        text_color: if attiva { TESTO_CHIARO } else { TESTO_ATTENUATO },
+        border: Border::default(),
+        shadow: Shadow::default(),
+    }
+}
+
+/// Banner non bloccante "file modificato su disco".
+pub fn banner(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.40, 0.33, 0.12))),
+        border: Border {
+            color: Color::from_rgb(0.75, 0.62, 0.20),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TESTO_CHIARO),
+        ..container::Style::default()
+    }
+}
+
+/// Barra Find & Replace.
+pub fn barra_ricerca(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(SLATE_SCURO)),
+        border: Border {
+            color: BORDO_SEPARATORE,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TESTO_CHIARO),
+        ..container::Style::default()
+    }
+}

@@ -4,8 +4,11 @@ mod app;
 mod command;
 mod dialogs;
 mod editor;
+mod fs_logic;
 mod io;
+mod settings_io;
 mod ui;
+mod watcher;
 
 use app::Telchar;
 use iced::Theme;

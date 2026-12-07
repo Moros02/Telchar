@@ -4,11 +4,15 @@ pub mod layout;
 mod log_panel;
 mod outline;
 mod pdf_viewer;
+mod progetto;
+mod ricerca;
+mod schede;
+mod sidebar;
 pub mod stile;
 mod toolbar;
 
 use crate::app::{Message, Telchar};
-use iced::widget::{column, container, responsive, Row, Stack};
+use iced::widget::{column, container, responsive, Row};
 use iced::{Element, Fill, Length, Size};
 use layout::{divisore_orizzontale, divisore_verticale, Divisore, ALTEZZA_INTESTAZIONE};
 
@@ -29,7 +33,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         if app.mostra_outline {
             corpo = corpo
                 .push(
-                    container(outline::view(app))
+                    container(sidebar::view(app))
                         .width(Length::Fixed(geo.larghezza_outline))
                         .height(Fill),
                 )
@@ -73,7 +77,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             ))
             .push(colonna_pdf);
 
-        let base: Element<'_, Message> = column![
+        column![
             toolbar::barra_navigazione(app),
             toolbar::pulsanti_rapidi(app),
             corpo,
@@ -82,13 +86,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .padding(0)
         .width(Fill)
         .height(Fill)
-        .into();
-
-        if app.menu_opzioni {
-            Stack::with_children(vec![base, toolbar::menu_opzioni_classico()]).into()
-        } else {
-            base
-        }
+        .into()
     })
     .into()
 }

@@ -12,6 +12,7 @@ use crate::uri::{path_key, path_to_uri, uri_to_path};
 use crate::{process, LspEvent, LspRequest, LspServerSpec, Position, TextChange};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,20 @@ pub fn completion_context_json(trigger_char: Option<char>) -> Value {
         Some(ch) => json!({ "triggerKind": 2, "triggerCharacter": ch.to_string() }),
         None => json!({ "triggerKind": 1 }),
     }
+}
+
+/// Percorso assoluto configurato (da `Settings.paths`) -> usato cosi' com'e' se il file esiste;
+/// altrimenti ricerca accanto all'eseguibile (invariante I10) e nel `PATH`.
+pub fn risolvi_programma(
+    programma: &str,
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let p = Path::new(programma);
+    if p.is_absolute() {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    process::find_program(programma, exe_dir, path_var)
 }
 
 /// `languageId` per `didOpen`.
@@ -81,6 +96,8 @@ struct Session {
     client: RpcClient,
     server: String,
     workspace: Option<PathBuf>,
+    /// Impostazioni da inviare dopo l'handshake (`Null` = nessuna).
+    config: Value,
     inizializzata: bool,
     docs: HashMap<String, Doc>,
     ev_tx: mpsc::Sender<LspEvent>,
@@ -91,12 +108,14 @@ impl Session {
         client: RpcClient,
         server: String,
         workspace: Option<PathBuf>,
+        config: Value,
         ev_tx: mpsc::Sender<LspEvent>,
     ) -> Self {
         Self {
             client,
             server,
             workspace,
+            config,
             inizializzata: false,
             docs: HashMap::new(),
             ev_tx,
@@ -125,11 +144,12 @@ impl Session {
             .await
             .map_err(|e| format!("initialize fallita: {e}"))?;
         self.client.notify("initialized", json!({}));
-        // [DA VERIFICARE] chiavi di configurazione di texlab; se sbagliate vengono ignorate.
-        self.client.notify(
-            "workspace/didChangeConfiguration",
-            json!({ "settings": { "texlab": { "chktex": { "onOpenAndSave": true, "onEdit": true } } } }),
-        );
+        if !self.config.is_null() {
+            self.client.notify(
+                "workspace/didChangeConfiguration",
+                json!({ "settings": self.config.clone() }),
+            );
+        }
         self.inizializzata = true;
         self.emetti(LspEvent::Ready {
             server: self.server.clone(),
@@ -410,7 +430,7 @@ pub(crate) async fn run(
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
-    let Some(programma) = process::find_program(
+    let Some(programma) = risolvi_programma(
         &spec.program,
         exe_dir.as_deref(),
         std::env::var_os("PATH").as_deref(),
@@ -445,7 +465,13 @@ pub(crate) async fn run(
 
     let (notif_tx, mut notif_rx) = mpsc::unbounded_channel::<ServerNotification>();
     let client = spawn_io(stdin, stdout, notif_tx);
-    let mut sessione = Session::new(client, spec.name.clone(), workspace, ev_tx.clone());
+    let mut sessione = Session::new(
+        client,
+        spec.name.clone(),
+        workspace,
+        spec.config.clone(),
+        ev_tx.clone(),
+    );
 
     let esito = ciclo(&mut sessione, &mut req_rx, &mut notif_rx).await;
 
@@ -510,6 +536,24 @@ mod tests {
         let c = completion_context_json(Some('\\'));
         assert_eq!(c["triggerKind"], 2);
         assert_eq!(c["triggerCharacter"], "\\");
+    }
+
+    #[test]
+    fn programma_assoluto_inesistente_non_si_cerca_nel_path() {
+        let p = std::env::temp_dir().join("telchar_ltex_inesistente_xyz");
+        assert_eq!(
+            risolvi_programma(&p.to_string_lossy(), None, std::env::var_os("PATH").as_deref()),
+            None
+        );
+    }
+
+    #[test]
+    fn programma_assoluto_esistente_si_usa_direttamente() {
+        let p = std::env::temp_dir().join("telchar_programma_finto_test");
+        std::fs::write(&p, b"").unwrap();
+        let r = risolvi_programma(&p.to_string_lossy(), None, None);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(r, Some(p));
     }
 
     #[test]

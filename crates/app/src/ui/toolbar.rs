@@ -5,7 +5,7 @@ use iced::widget::{
     button, column, container, horizontal_space, mouse_area, pick_list, row, text,
 };
 use iced::{Alignment, Element, Fill, Length, Padding, Point};
-use telchar_core::{Engine, Preset};
+use telchar_core::Engine;
 
 /// Padding che porta l'angolo in alto a sinistra di un elemento nel punto `p`
 /// (coordinate relative al contenitore). Le coordinate negative si portano a zero.
@@ -78,10 +78,6 @@ pub fn barra_navigazione(app: &Telchar) -> Element<'_, Message> {
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::ToggleOutline)),
-        button(text("Opzioni").size(12))
-            .padding([2, 8])
-            .style(button::text)
-            .on_press(Message::Command(Command::ToggleOptionsMenu)),
         horizontal_space(),
         text(app.lsp_stato.clone())
             .size(12)
@@ -130,6 +126,11 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         .style(stile::bottone_barra)
         .on_press(Message::Command(Command::GoToDefinition));
 
+    let btn_cerca = button(text("Cerca (Ctrl+F)").size(13))
+        .padding([6, 12])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::OpenFind));
+
     let btn_outline = button(
         text(if app.mostra_outline {
             "Outline: sì"
@@ -142,9 +143,11 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
     .style(stile::bottone_barra)
     .on_press(Message::Command(Command::ToggleOutline));
 
-    let selettore_profilo = pick_list(Preset::ALL, Some(app.profilo), |p: Preset| {
-        Message::Command(Command::SelectProfile(p.name().to_string()))
-    })
+    let selettore_profilo = pick_list(
+        app.impostazioni.profile_names(),
+        Some(app.profilo.clone()),
+        |nome: String| Message::Command(Command::SelectProfile(nome)),
+    )
     .text_size(13);
 
     let selettore_motore = pick_list(Engine::ALL, Some(app.motore), |e: Engine| {
@@ -165,6 +168,7 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         btn_annulla,
         btn_vai_al_pdf,
         btn_definizione,
+        btn_cerca,
         btn_outline,
         horizontal_space(),
         selettore_profilo,
@@ -179,34 +183,6 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         .height(Length::Fixed(50.0))
         .align_y(Alignment::Center)
         .style(stile::contenitore_slate)
-        .into()
-}
-/// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore.
-pub fn menu_opzioni_classico<'a>() -> Element<'a, Message> {
-    let voce_supersede = button(text("Modifica comandi prioritari (supersede.tcwl)").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::EditSupersede));
-
-    let voce_scores = button(text("Modifica punteggi (scores.tcwl)").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::EditScores));
-
-    let tendina = container(
-        column![voce_supersede, voce_scores]
-            .spacing(2)
-            .width(Length::Fixed(310.0)),
-    )
-    .padding(4)
-    .style(container::bordered_box);
-
-    container(tendina)
-        .padding(padding_menu(Point::new(265.0, 30.0)))
-        .width(Fill)
-        .height(Fill)
         .into()
 }
 
