@@ -11,6 +11,31 @@ use telchar_core::cwl::{
 use telchar_core::parse_magic_comments;
 use telchar_syntax::SyntaxTree;
 
+/// Dizionari sempre caricati, indipendentemente dal preambolo (stessa dotazione di base di
+/// TeXstudio: comandi del documento e simboli matematici). Includono ricorsivamente quanto
+/// dichiarano con `#include:`. I file mancanti sono ignorati.
+pub const DIZIONARI_BASE: &[&str] = &["latex-core", "latex-document", "latex-mathsymbols"];
+
+/// Pacchetti matematici sempre attivi: `\begin{cases}`, `\begin{Bmatrix}`, `\dfrac`... si
+/// propongono anche quando `amsmath` e' caricato da una classe o da un file non raggiungibile
+/// (classe personale, file in TEXMF, buffer non ancora salvato).
+pub const PACCHETTI_SEMPRE_ATTIVI: &[&str] = &["amsmath", "amssymb", "amsfonts"];
+
+/// Nomi dei dizionari da caricare per i `pacchetti` dichiarati: normalizzati, senza doppioni,
+/// seguiti da `PACCHETTI_SEMPRE_ATTIVI`.
+pub fn elenco_pacchetti_attivi(pacchetti: &[String]) -> Vec<String> {
+    let mut visti = HashSet::new();
+    let mut out = Vec::new();
+    let sempre = PACCHETTI_SEMPRE_ATTIVI.iter().map(|p| (*p).to_string());
+    for pkg in pacchetti.iter().cloned().chain(sempre) {
+        let nome = normalizza_nome_pacchetto(&pkg);
+        if !nome.is_empty() && visti.insert(nome.clone()) {
+            out.push(nome);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedTexMeta {
     pub mtime: Option<SystemTime>,
@@ -79,7 +104,10 @@ impl CwlState {
         let scores = ScoresConfig::parse(&scores_text);
 
         let mut caricati = HashSet::new();
-        let base_entries = carica_dizionario_ricorsivo(&auto_dirs, "latex-core", &mut caricati);
+        let mut base_entries: Vec<DictEntry> = Vec::new();
+        for nome in DIZIONARI_BASE {
+            base_entries.extend(carica_dizionario_ricorsivo(&auto_dirs, nome, &mut caricati));
+        }
 
         let mut state = Self {
             base_entries,
@@ -295,6 +323,8 @@ impl CwlState {
         }
 
         for cls in classi_correnti {
+            // Dizionario della classe (`class-amsart.cwl`...), come in TeXstudio.
+            aggiungi_pkg(&format!("class-{}", normalizza_nome_pacchetto(cls)));
             if let Some(resolved) =
                 risolvi_file_locale(dir_corrente, root_dir.as_deref(), cls, &["cls"])
             {
@@ -347,6 +377,7 @@ impl CwlState {
                 }
             }
             for cls in &meta.classes {
+                aggiungi_pkg(&format!("class-{}", normalizza_nome_pacchetto(cls)));
                 if let Some(resolved) =
                     risolvi_file_locale(parent, root_dir.as_deref(), cls, &["cls"])
                 {
@@ -400,11 +431,7 @@ impl CwlState {
 
         tutte.extend(self.base_entries.iter().cloned());
 
-        for pkg in pacchetti {
-            let nome = normalizza_nome_pacchetto(pkg);
-            if nome.is_empty() {
-                continue;
-            }
+        for nome in elenco_pacchetti_attivi(pacchetti) {
             if !self.package_cache.contains_key(&nome) {
                 let mut caricati = HashSet::new();
                 caricati.insert("latex-core".to_string());
@@ -511,7 +538,7 @@ pub fn tcwl_to_cwl(testo_tcwl: &str) -> String {
     righe_out.join("\n")
 }
 
-fn cartella_config_utente() -> PathBuf {
+pub(crate) fn cartella_config_utente() -> PathBuf {
     #[cfg(target_os = "windows")]
     if let Some(appdata) = std::env::var_os("APPDATA") {
         return PathBuf::from(appdata).join("telchar");
@@ -581,6 +608,7 @@ fn cartelle_automatiche(config_dir: &Path) -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             imported_candidati.push(exe_dir.join("assets").join("cwl").join("imported"));
+            imported_candidati.push(exe_dir.join("cwl").join("imported"));
         }
     }
     for path in imported_candidati {
@@ -722,4 +750,28 @@ fn risolvi_file_locale(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pacchetti_matematici_sempre_attivi_e_senza_doppioni() {
+        let e = elenco_pacchetti_attivi(&["graphicx".to_string(), "amsmath".to_string()]);
+        assert_eq!(e, vec!["graphicx", "amsmath", "amssymb", "amsfonts"]);
+        let e = elenco_pacchetti_attivi(&[]);
+        assert_eq!(e, vec!["amsmath", "amssymb", "amsfonts"]);
+        // Percorsi ed estensioni si riducono al nome del pacchetto.
+        let e = elenco_pacchetti_attivi(&["./mio/stile.sty".to_string(), " ".to_string()]);
+        assert_eq!(e[0], "stile");
+        assert_eq!(e.len(), 4);
+    }
+
+    #[test]
+    fn dizionari_base_di_texstudio() {
+        assert!(DIZIONARI_BASE.contains(&"latex-core"));
+        assert!(DIZIONARI_BASE.contains(&"latex-document"));
+        assert!(DIZIONARI_BASE.contains(&"latex-mathsymbols"));
+    }
 }

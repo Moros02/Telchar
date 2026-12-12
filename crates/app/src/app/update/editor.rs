@@ -1,10 +1,9 @@
-use crate::app::{id_scroll_editor, EditorMessage, IoMessage, Message, Telchar};
+use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::editor::metriche;
 use iced::widget::scrollable;
 use iced::widget::text_editor::{self, Action, Edit, Motion};
 use iced::Task;
 use std::path::Path;
-use telchar_core::{Diagnostic, SourceLocation};
 
 /// Dimensioni assunte per l'editor finche' lo `scrollable` non ha notificato la sua area
 /// (`on_scroll` scatta solo dopo il primo scorrimento): senza, un salto di riga subito dopo
@@ -13,7 +12,7 @@ const LARGHEZZA_VISTA_PREDEFINITA: f32 = 800.0;
 const ALTEZZA_VISTA_PREDEFINITA: f32 = 600.0;
 
 /// `true` se i due percorsi indicano lo stesso file (uguali o con stessa forma canonica).
-fn stesso_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn stesso_file(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (a.canonicalize(), b.canonicalize()),
@@ -41,6 +40,7 @@ impl Telchar {
                 let e_modifica = action.is_edit();
                 if e_modifica {
                     self.modificato = true;
+                    self.chiusura_pendente = None;
                     self.menu_editor = None;
                 }
                 // Click/trascinamento/rotella non devono muovere la vista.
@@ -60,6 +60,7 @@ impl Telchar {
 
                 let mut compiti: Vec<Task<Message>> = Vec::new();
                 if e_modifica {
+                    self.ricerca_aggiorna();
                     // didChange con debounce: l'invio avviene a `LspEventMsg::DebounceScaduto`.
                     compiti.push(self.lsp_programma_debounce());
                 }
@@ -87,7 +88,7 @@ impl Telchar {
             EditorMessage::RightClicked => {
                 if let Some(punto) = self.editor_cursor {
                     self.menu_pdf = None;
-                    self.completamento = None;
+                    self.chiudi_completamento();
                     self.menu_editor = Some(punto);
                 }
                 Task::none()
@@ -96,23 +97,13 @@ impl Telchar {
                 self.menu_editor = None;
                 Task::none()
             }
+            EditorMessage::FindQuery(query) => self.ricerca_query(query),
+            EditorMessage::ReplaceText(rimpiazzo) => {
+                self.ricerca.rimpiazzo = rimpiazzo;
+                self.ricerca.messaggio = None;
+                Task::none()
+            }
         }
-    }
-
-    /// `true` se la diagnostica si riferisce al file aperto nell'editor
-    /// (gli errori in file inclusi con \input non sono saltabili: non sono nell'editor).
-    /// Le diagnostiche live dell'LSP hanno lo stesso formato: percorso relativo a `cartella_base`.
-    pub(crate) fn riga_nel_file_corrente(&self, d: &Diagnostic) -> bool {
-        let Some(file) = &d.file else {
-            return true; // avvisi: file ignoto, assumiamo il principale
-        };
-        // `file` e' relativo alla cartella della radice dell'ultima build (o del file aperto).
-        let (Some(corrente), Some(cartella)) = (&self.file_corrente, self.cartella_base()) else {
-            return false;
-        };
-        corrente
-            .strip_prefix(&cartella)
-            .is_ok_and(|relativo| relativo == Path::new(file))
     }
 
     pub(crate) fn imposta_log(&mut self, testo: &str) {
@@ -122,40 +113,14 @@ impl Telchar {
     }
 
     /// Posizione del cursore come `SourceLocation` (riga 1-based, colonna 0-based in byte).
-    pub(crate) fn posizione_cursore(&self) -> Option<SourceLocation> {
+    pub(crate) fn posizione_cursore(&self) -> Option<telchar_core::SourceLocation> {
         let file = self.file_corrente.clone()?;
         let (riga, colonna) = self.contenuto.cursor_position();
-        Some(SourceLocation {
+        Some(telchar_core::SourceLocation {
             file,
             line: riga + 1,
             column: Some(colonna),
         })
-    }
-
-    /// Porta l'editor alla posizione sorgente indicata. Se il file e' diverso da quello attivo
-    /// lo apre e memorizza la riga in `riga_pendente`: il salto avviene in `update_io` appena
-    /// il testo e' stato caricato nell'editor.
-    pub(crate) fn vai_a_sorgente(&mut self, posizione: SourceLocation) -> Task<Message> {
-        let e_aperto = self
-            .file_corrente
-            .as_deref()
-            .is_some_and(|corrente| stesso_file(corrente, &posizione.file));
-        if e_aperto {
-            return self.vai_a_riga(posizione.line);
-        }
-        if self.modificato {
-            self.stato = format!(
-                "Salva le modifiche prima di aprire {}",
-                posizione.file.display()
-            );
-            return Task::none();
-        }
-        self.riga_pendente = Some(posizione.line);
-        let path = posizione.file;
-        Task::perform(
-            async move { crate::io::leggi(&path).await.map(|testo| (path, testo)) },
-            |r| Message::Io(IoMessage::FileAperto(r)),
-        )
     }
 
     /// Salta alla riga (1-based): sposta il cursore, seleziona la riga, mette a fuoco
@@ -176,11 +141,8 @@ impl Telchar {
         // L'intera riga logica (anche se va a capo), cosi' il salto e' ben visibile.
         self.contenuto.perform(Action::SelectLine);
         self.menu_editor = None;
-        self.completamento = None;
+        self.chiudi_completamento();
 
-        // iced 0.13 non permette di mettere a fuoco un `text_editor` per id: `focus_next`
-        // sceglie il primo widget focalizzabile, cioe' l'editor (e' il primo nell'albero).
-        // Un clic altrove toglie gia' il fuoco agli editor, quindi di norma nessuno e' a fuoco.
         Task::batch([iced::widget::focus_next(), self.scorri_a_riga(target)])
     }
 
@@ -291,7 +253,6 @@ mod tests {
 
     #[test]
     fn cima_somma_le_righe_visuali_precedenti() {
-        // La riga 2 segue una riga da 1 e una da 3 righe visuali.
         close(
             cima_riga_px(&[1, 3, 1], 2),
             metriche::PADDING_EDITOR + 4.0 * metriche::ALTEZZA_RIGA,

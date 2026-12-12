@@ -28,6 +28,8 @@
 \footnote{text}#n@75
 \item#env:itemize@90
 \item#env:enumerate@90
+\begin{env}#@95
+\end{env}#@95
 \begin{document}#n@95
 \end{document}#n@95
 \begin{itemize}#n@85
@@ -51,10 +53,10 @@
 \hline#env:tabular@90
 \cline{i-j}#env:tabular@75
 \multicolumn{cols}{pos}{text}#env:tabular@80
-\begin{equation}#m@85
-\end{equation}#m@85
-\begin{align*}#m@85
-\end{align*}#m@85
+\begin{equation}#n@85
+\end{equation}#n@85
+\begin{align*}#n@85
+\end{align*}#n@85
 \frac{num}{den}#m@95
 \sqrt[n]{x}#m@80
 \sum_{i}^{n}#m@85

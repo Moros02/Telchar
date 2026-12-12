@@ -4,3 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Ammessi dall'architettura: `core` dipende al massimo da `serde` (+ parser TOML per le impostazioni).
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

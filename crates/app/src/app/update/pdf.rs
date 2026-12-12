@@ -1,5 +1,6 @@
 use crate::app::{id_scroll_pdf, MenuPdf, Message, PdfEventMsg, PdfScroll, Telchar};
 use crate::dialogs;
+use crate::fs_logic::hash_bytes;
 use iced::futures::stream::{self, Stream};
 use iced::widget::{image, scrollable};
 use iced::{Point, Task};
@@ -187,6 +188,8 @@ impl Telchar {
                     return Task::none();
                 }
                 self.pdf_artifacts = Some(artifacts);
+                // Serve a riconoscere come "nostri" gli eventi del file system su questo PDF.
+                self.pdf_hash = Some(hash_bytes(&bytes));
                 if let Some(worker) = &self.pdf_worker {
                     worker.send(PdfRequest::Load { generation, bytes });
                 }
@@ -247,6 +250,7 @@ impl Telchar {
     pub(crate) fn azzera_pdf(&mut self) {
         self.pdf_generation += 1;
         self.pdf_artifacts = None;
+        self.pdf_hash = None;
         self.pdf_pagine.clear();
         self.pdf_layout = None;
         self.pagine_pdf.clear();

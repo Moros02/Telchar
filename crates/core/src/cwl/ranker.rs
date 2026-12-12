@@ -173,6 +173,67 @@ fn prefisso_label_preferito(comando: &str) -> Option<&'static str> {
     (comando == "eqref").then_some("eq:")
 }
 
+// ------------------------------------------------------------------------------ ambienti
+
+/// Dove ha senso scrivere `\begin{nome}`. La classificazione e' incorporata (e non letta dalle
+/// flag dei dizionari) perche' le flag di zona dei `.cwl` esterni non sono coerenti sugli
+/// ambienti: `#m` puo' voler dire "ambiente matematico" oppure "valido solo in matematica".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvKind {
+    /// Solo dentro la matematica: `cases`, `pmatrix`, `Bmatrix`, `aligned`, `split`, `array`...
+    MathOnly,
+    /// Apre la matematica a partire dal testo: `equation`, `align`, `gather`... Non si annida.
+    DisplayMath,
+    /// Solo in modalita' testo: `itemize`, `figure`, `tabular`, `center`...
+    TextOnly,
+    /// Sconosciuto o valido ovunque.
+    Any,
+}
+
+/// Classe di un ambiente dal nome (asterisco finale ignorato; maiuscole significative:
+/// `Bmatrix` e `bmatrix` sono ambienti diversi).
+pub fn env_kind(nome: &str) -> EnvKind {
+    let base = nome.strip_suffix('*').unwrap_or(nome);
+    match base {
+        "cases" | "dcases" | "rcases" | "drcases" | "aligned" | "alignedat" | "gathered"
+        | "multlined" | "split" | "subarray" | "array" | "matrix" | "pmatrix" | "bmatrix"
+        | "Bmatrix" | "vmatrix" | "Vmatrix" | "smallmatrix" | "psmallmatrix" | "bsmallmatrix"
+        | "Bsmallmatrix" | "vsmallmatrix" | "Vsmallmatrix" | "lgathered" | "rgathered" => {
+            EnvKind::MathOnly
+        }
+        "equation" | "align" | "alignat" | "flalign" | "gather" | "multline" | "eqnarray"
+        | "displaymath" | "math" | "dmath" | "dseries" | "dgroup" | "subequations" => {
+            EnvKind::DisplayMath
+        }
+        "itemize" | "enumerate" | "description" | "figure" | "table" | "tabular" | "tabularx"
+        | "longtable" | "center" | "flushleft" | "flushright" | "quote" | "quotation" | "verse"
+        | "verbatim" | "abstract" | "document" | "minipage" | "thebibliography" | "frame"
+        | "lstlisting" | "tikzpicture" | "wrapfigure" | "titlepage" => EnvKind::TextOnly,
+        _ => EnvKind::Any,
+    }
+}
+
+/// Si puo' proporre `\begin{nome}` nella zona data? Commenti e modalita' non stretta: sempre.
+fn env_ammesso(kind: EnvKind, zona: DocumentZone, strict: bool) -> bool {
+    if !strict || zona == DocumentZone::Comment {
+        return true;
+    }
+    match zona {
+        DocumentZone::Math => matches!(kind, EnvKind::MathOnly | EnvKind::Any),
+        DocumentZone::BodyText | DocumentZone::Preamble => kind != EnvKind::MathOnly,
+        DocumentZone::Comment => true,
+    }
+}
+
+/// Bonus per gli ambienti che "appartengono" alla zona corrente.
+fn bonus_env(nome: &str, zona: DocumentZone, zone_voce: Option<DocumentZone>) -> f32 {
+    match (env_kind(nome), zona) {
+        (EnvKind::MathOnly, DocumentZone::Math) => BONUS_CONTESTO,
+        (EnvKind::Any, z) if z != DocumentZone::Comment && zone_voce == Some(z) => BONUS_CONTESTO,
+        _ => 0.0,
+    }
+}
+
 // ------------------------------------------------------------------------------ interni
 
 /// Candidato in lavorazione.
@@ -395,6 +456,47 @@ fn rank_commands(input: &RankInput<'_>) -> Vec<RankedCandidate> {
         });
     }
 
+    // Digitando `\begin` si propongono anche i blocchi completi (`\begin{cases}` + `\end{cases}`)
+    // degli ambienti noti, filtrati per zona: in matematica `cases`, `Bmatrix`, `pmatrix`...
+    if prefisso.starts_with("begin") {
+        let mut visti_env: HashSet<String> = HashSet::new();
+        for e in voci_uniche(input.entries) {
+            let Some(env) = &e.defines_env else {
+                continue;
+            };
+            if !e.key.starts_with("\\begin{") || nascosta(&e.key) {
+                continue;
+            }
+            if !visti_env.insert(env.clone())
+                || !env_ammesso(env_kind(env), ctx.zone, opzioni.strict_context)
+            {
+                continue;
+            }
+            let apertura = format!("\\begin{{{env}}}");
+            let chiusura = format!("\n\\end{{{env}}}");
+            let score = input
+                .scores
+                .override_for(&e.key)
+                .map_or(e.weight as f32, f32::from)
+                + bonus_frecency(input.scores, &e.key, opzioni.now)
+                + bonus_env(env, ctx.zone, e.zones.single());
+            voci.push(Voce {
+                key: e.key.clone(),
+                nome: nome_comando(&e.key),
+                candidate: CompletionCandidate {
+                    label: apertura.clone(),
+                    insert_text: format!("{apertura}\n{chiusura}"),
+                    detail: e.package.clone(),
+                    category: CompletionCategory::Command,
+                    replace_from: None,
+                },
+                cursor_back: chiusura.chars().count(),
+                score,
+                solo_lsp: false,
+            });
+        }
+    }
+
     for (chiave, c) in &lsp_ordine {
         if note.contains(chiave) {
             continue;
@@ -498,12 +600,17 @@ fn rank_argument(input: &RankInput<'_>, tipo: ArgKind, comando: &str) -> Vec<Ran
             CompletionCategory::File
         }
         ArgKind::Environment => {
+            // `\end{` propone sempre gli ambienti aperti: nessun filtro di zona.
+            let filtra = comando != "end";
             for e in voci_uniche(input.entries) {
                 if let Some(env) = &e.defines_env {
-                    let bonus = if ctx.zone != DocumentZone::Comment
-                        && e.zones.single() == Some(ctx.zone)
+                    if filtra
+                        && !env_ammesso(env_kind(env), ctx.zone, opzioni.strict_context)
                     {
-                        BONUS_CONTESTO
+                        continue;
+                    }
+                    let bonus = if filtra {
+                        bonus_env(env, ctx.zone, e.zones.single())
                     } else {
                         0.0
                     };
@@ -514,7 +621,7 @@ fn rank_argument(input: &RankInput<'_>, tipo: ArgKind, comando: &str) -> Vec<Ran
             if comando == "end" {
                 if let Some(attivo) = &ctx.active_env {
                     match locali.iter_mut().find(|(n, _, _)| n == attivo) {
-                        Some(voce) => voce.1 += BONUS_CONTESTO,
+                        Some(voce) => voce.1 += 5.0 * BONUS_CONTESTO,
                         None => locali.push((attivo.clone(), 100.0, String::new())),
                     }
                 }
@@ -532,6 +639,12 @@ fn rank_argument(input: &RankInput<'_>, tipo: ArgKind, comando: &str) -> Vec<Ran
             continue;
         }
         let nome = c.label.trim();
+        if tipo == ArgKind::Environment
+            && comando != "end"
+            && !env_ammesso(env_kind(nome), ctx.zone, opzioni.strict_context)
+        {
+            continue;
+        }
         if !lsp_per_nome.contains_key(nome) {
             lsp_per_nome.insert(nome, c);
             lsp_ordine.push(c);
@@ -632,7 +745,11 @@ mod tests {
 \\begin{env}
 \\begin{tabular}{cols}
 \\begin{itemize}
-\\begin{equation}#m
+\\begin{equation}#n
+\\begin{cases}#m
+\\begin{Bmatrix}#m
+\\begin{pmatrix}#m
+\\begin{figure}#n
 ";
 
     fn dizionario() -> Vec<DictEntry> {
@@ -1210,5 +1327,148 @@ mod tests {
             options: &RankOptions::default(),
         });
         assert!(r.is_empty());
+    }
+
+    // -------------------------------------------------------------- ambienti e zona
+
+    fn matematica() -> SyntaxContext {
+        SyntaxContext::in_zone(DocumentZone::Math).with_env("equation")
+    }
+
+    #[test]
+    fn classi_di_ambiente() {
+        assert_eq!(env_kind("cases"), EnvKind::MathOnly);
+        assert_eq!(env_kind("Bmatrix"), EnvKind::MathOnly);
+        assert_eq!(env_kind("align*"), EnvKind::DisplayMath);
+        assert_eq!(env_kind("itemize"), EnvKind::TextOnly);
+        assert_eq!(env_kind("miotheorem"), EnvKind::Any);
+    }
+
+    #[test]
+    fn in_matematica_si_propongono_cases_e_matrici() {
+        let r = argomento("begin", "", matematica(), &LocalSources::default(), &[]);
+        let nomi = chiavi(&r);
+        for atteso in ["cases", "Bmatrix", "pmatrix"] {
+            assert!(nomi.contains(&atteso), "manca {atteso}: {nomi:?}");
+        }
+        // Ambienti testuali e display non si annidano nella matematica.
+        for escluso in ["itemize", "figure", "tabular", "equation"] {
+            assert!(!nomi.contains(&escluso), "{escluso} non va proposto: {nomi:?}");
+        }
+        let r = argomento("begin", "ca", matematica(), &LocalSources::default(), &[]);
+        assert_eq!(chiavi(&r), vec!["cases"]);
+        assert_eq!(r[0].score, 50.0 + BONUS_CONTESTO);
+    }
+
+    #[test]
+    fn in_matematica_il_prefisso_b_trova_bmatrix_e_bmatrix_maiuscola() {
+        let r = argomento("begin", "bm", matematica(), &LocalSources::default(), &[]);
+        assert_eq!(chiavi(&r), vec!["Bmatrix"]);
+    }
+
+    #[test]
+    fn fuori_dalla_matematica_gli_ambienti_matematici_non_si_propongono() {
+        let r = argomento("begin", "", corpo(), &LocalSources::default(), &[]);
+        let nomi = chiavi(&r);
+        assert!(!nomi.contains(&"cases"));
+        assert!(!nomi.contains(&"pmatrix"));
+        assert!(nomi.contains(&"equation"));
+        assert!(nomi.contains(&"itemize"));
+    }
+
+    #[test]
+    fn candidati_lsp_di_ambiente_filtrati_per_zona() {
+        let lsp_amb = [
+            lsp("cases", CompletionCategory::Environment),
+            lsp("itemize", CompletionCategory::Environment),
+        ];
+        let r = argomento("begin", "", matematica(), &LocalSources::default(), &lsp_amb);
+        let nomi = chiavi(&r);
+        assert!(nomi.contains(&"cases"));
+        assert!(!nomi.contains(&"itemize"));
+    }
+
+    #[test]
+    fn end_non_filtra_per_zona() {
+        // Dentro `equation` (zona matematica) `\end{` deve poter chiudere `equation`.
+        let r = argomento("end", "", matematica(), &LocalSources::default(), &[]);
+        assert_eq!(chiavi(&r)[0], "equation");
+    }
+
+    #[test]
+    fn modalita_non_stretta_non_filtra_gli_ambienti() {
+        let ctx = SyntaxContext {
+            inside_arg: Some(CommandArgContext {
+                command: "begin".into(),
+                arg_index: 0,
+            }),
+            ..matematica()
+        };
+        let opzioni = RankOptions {
+            strict_context: false,
+            ..RankOptions::default()
+        };
+        let voci = dizionario();
+        let r = merge_and_rank(&RankInput {
+            prefix: "",
+            context: &ctx,
+            entries: &voci,
+            lsp: &[],
+            supersede: &[],
+            scores: &ScoresConfig::default(),
+            sources: &LocalSources::default(),
+            options: &opzioni,
+        });
+        assert!(chiavi(&r).contains(&"itemize"));
+    }
+
+    #[test]
+    fn digitando_begin_si_propongono_i_blocchi_degli_ambienti_matematici() {
+        let r = calcola(
+            "\\begin",
+            &matematica(),
+            &[],
+            &["\\begin".to_string()],
+            &ScoresConfig::default(),
+            &RankOptions::default(),
+        );
+        let k = chiavi(&r);
+        assert_eq!(k[0], "\\begin");
+        assert!(k.contains(&"\\begin{cases}"));
+        assert!(k.contains(&"\\begin{Bmatrix}"));
+        assert!(!k.contains(&"\\begin{itemize}"));
+        let cases = r.iter().find(|c| c.key == "\\begin{cases}").unwrap();
+        assert_eq!(cases.candidate.label, "\\begin{cases}");
+        assert_eq!(cases.candidate.insert_text, "\\begin{cases}\n\n\\end{cases}");
+        // Cursore sulla riga vuota in mezzo: si torna indietro di `\n\end{cases}`.
+        assert_eq!(cases.cursor_back, "\n\\end{cases}".chars().count());
+    }
+
+    #[test]
+    fn con_un_prefisso_corto_i_blocchi_non_inondano_l_elenco() {
+        let r = calcola(
+            "\\beg",
+            &matematica(),
+            &[],
+            &[],
+            &ScoresConfig::default(),
+            &RankOptions::default(),
+        );
+        assert_eq!(chiavi(&r), vec!["\\begin"]);
+    }
+
+    #[test]
+    fn nel_corpo_i_blocchi_matematici_non_compaiono() {
+        let r = calcola(
+            "\\begin",
+            &corpo(),
+            &[],
+            &[],
+            &ScoresConfig::default(),
+            &RankOptions::default(),
+        );
+        let k = chiavi(&r);
+        assert!(k.contains(&"\\begin{equation}"));
+        assert!(!k.contains(&"\\begin{cases}"));
     }
 }

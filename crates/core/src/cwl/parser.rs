@@ -155,11 +155,25 @@ pub fn command_key(signature: &str) -> String {
 
 // ------------------------------------------------------------------------------ firma
 
+/// Toglie i marcatori `%<` `%>` `%|` e le annotazioni di tipo dei `.cwl` di TeXstudio
+/// (`{file%file}`, `[options%keyvals]`, `{key%labeldef}`): restano i nomi degli argomenti.
 fn pulisci_etichetta(firma: &str) -> String {
-    firma
+    let senza_marcatori = firma
         .replace("%<", "")
         .replace("%>", "")
-        .replace("%|", "")
+        .replace("%|", "");
+    let mut out = String::with_capacity(senza_marcatori.len());
+    let mut chars = senza_marcatori.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            while chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Indice del carattere che chiude il gruppo aperto in `inizio` (con annidamento).
@@ -252,7 +266,7 @@ fn spec_valida(spec: &str) -> bool {
     !primo.is_ascii_digit()
         && spec
             .chars()
-            .all(|c| c.is_alphanumeric() || "*,:@_-/".contains(c))
+            .all(|c| c.is_alphanumeric() || "*,:@_-/\\".contains(c))
 }
 
 /// Separa firma e specifica dopo l'ultimo `#` valido. `\#` (backslash dispari) e i `#1` dei
@@ -303,6 +317,11 @@ fn analizza_flag(spec: &str) -> Flag {
     }
     for parte in flag.split(',') {
         let parte = parte.trim();
+        // `#\math`, `#\array`...: dichiarano il tipo di contenuto dell'ambiente (TeXstudio).
+        // La compatibilita' degli ambienti con la zona e' decisa dal ranker (`env_kind`).
+        if parte.starts_with('\\') {
+            continue;
+        }
         if let Some(nome) = parte.strip_prefix("env:") {
             if nome.is_empty() {
                 f.avvisi.push("flag env: senza nome".to_string());
@@ -416,11 +435,21 @@ pub fn parse_cwl(testo: &str, pacchetto: Option<&str>) -> CwlDictionary {
     dizionario
 }
 
-/// Legge un dizionario da file. Il contenuto non UTF-8 (alcuni `.cwl` storici sono Latin-1) e'
-/// convertito con sostituzione dei caratteri non validi.
+/// Decodifica un `.cwl`: UTF-8 se valido, altrimenti Latin-1 (alcuni file storici di TeXstudio),
+/// dove ogni byte e' il codice Unicode corrispondente. Cosi' una lettera accentata in un commento
+/// non altera il resto del file. Un BOM UTF-8 iniziale e' rimosso.
+pub fn decode_cwl_bytes(byte: &[u8]) -> String {
+    let byte = byte.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(byte);
+    match std::str::from_utf8(byte) {
+        Ok(s) => s.to_string(),
+        Err(_) => byte.iter().map(|&b| b as char).collect(),
+    }
+}
+
+/// Legge un dizionario da file (vedi [`decode_cwl_bytes`] per la codifica).
 pub fn load_dictionary(path: &Path) -> Result<CwlDictionary, ConfigError> {
     let byte = std::fs::read(path).map_err(|e| ConfigError::io(path, &e))?;
-    let testo = String::from_utf8_lossy(&byte);
+    let testo = decode_cwl_bytes(&byte);
     let pacchetto = path.file_stem().and_then(|s| s.to_str());
     Ok(parse_cwl(&testo, pacchetto))
 }
@@ -660,5 +689,52 @@ mod tests {
         assert_eq!(d.entries[0].package.as_deref(), Some("latin"));
         assert!(load_dictionary(&dir.join("non_esiste.cwl")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decodifica_latin1_e_utf8() {
+        assert_eq!(decode_cwl_bytes(b"caff\xe8"), "caff\u{e8}");
+        assert_eq!(decode_cwl_bytes("caff\u{e8}".as_bytes()), "caff\u{e8}");
+        assert_eq!(decode_cwl_bytes(b"\xef\xbb\xbf\\foo"), "\\foo");
+        // Un commento Latin-1 non altera le voci seguenti.
+        let testo = decode_cwl_bytes(b"# perch\xe9 si\n\\begin{cases}#m\n");
+        let d = parse_cwl(&testo, None);
+        assert_eq!(d.entries.len(), 1);
+        assert_eq!(d.entries[0].defines_env.as_deref(), Some("cases"));
+    }
+
+    #[test]
+    fn flag_di_texstudio_con_backslash_non_rompono_la_voce() {
+        let e = una("\\begin{equation}#\\math");
+        assert_eq!(e.key, "\\begin{equation}");
+        assert_eq!(e.defines_env.as_deref(), Some("equation"));
+        assert_eq!(e.insert_text, "\\begin{equation}");
+        assert!(e.zones.is_any());
+        let e = una("\\begin{array}{cols}#\\array");
+        assert_eq!(e.defines_env.as_deref(), Some("array"));
+        assert_eq!(e.label, "\\begin{array}{cols}");
+    }
+
+    #[test]
+    fn annotazioni_di_tipo_di_texstudio_tolte_dall_etichetta() {
+        let e = una("\\includegraphics[options%keyvals]{file%file}#g");
+        assert_eq!(e.label, "\\includegraphics[options]{file}");
+        assert_eq!(e.insert_text, "\\includegraphics{}");
+        let e = una("\\ref{key%labeluse}#r");
+        assert_eq!(e.label, "\\ref{key}");
+    }
+
+    #[test]
+    fn ambienti_matematici_di_amsmath() {
+        let d = parse_cwl(
+            "\\begin{cases}#m\n\\end{cases}#m\n\\begin{Bmatrix}\n\\begin{bmatrix}\n",
+            Some("amsmath"),
+        );
+        let envs: Vec<&str> = d
+            .entries
+            .iter()
+            .filter_map(|e| e.defines_env.as_deref())
+            .collect();
+        assert_eq!(envs, vec!["cases", "cases", "Bmatrix", "bmatrix"]);
     }
 }

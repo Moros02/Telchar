@@ -4,6 +4,10 @@ pub mod layout;
 mod log_panel;
 mod outline;
 mod pdf_viewer;
+mod progetto;
+pub(crate) mod ricerca;
+mod schede;
+mod sidebar;
 pub mod stile;
 mod toolbar;
 
@@ -29,7 +33,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         if app.mostra_outline {
             corpo = corpo
                 .push(
-                    container(outline::view(app))
+                    container(sidebar::view(app))
                         .width(Length::Fixed(geo.larghezza_outline))
                         .height(Fill),
                 )

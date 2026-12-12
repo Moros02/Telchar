@@ -7,11 +7,29 @@
 mod context;
 mod error;
 mod extractors;
+pub mod lexical;
 
 pub use error::SyntaxError;
 pub use telchar_core::{CommandArgContext, DocumentZone, SyntaxContext};
 
 use tree_sitter::{InputEdit, Parser, Point, Tree};
+
+/// Contesto sintattico al cursore calcolato direttamente su `source` (nessun albero: vale anche
+/// con codice incompleto e non dipende dalla sincronizzazione incrementale di [`SyntaxTree`]).
+/// `byte_offset` e' 0-based in byte UTF-8.
+pub fn context_in_text(source: &str, byte_offset: usize) -> SyntaxContext {
+    lexical::analyze(source, byte_offset)
+}
+
+/// Aggiunge a `base` gli elementi di `extra` non ancora presenti, mantenendo l'ordine.
+fn unisci(mut base: Vec<String>, extra: Vec<String>) -> Vec<String> {
+    for e in extra {
+        if !base.contains(&e) {
+            base.push(e);
+        }
+    }
+    base
+}
 
 /// Chunk di byte restituito alla callback di `tree_sitter::Parser::parse_with`
 /// come valore owned (`AsRef<[u8]>`), evitando di far sfuggire riferimenti dalla closure `FnMut`.
@@ -266,41 +284,45 @@ let new_tree = self.parser.parse_with_options(
 
     /// Estrae il [`SyntaxContext`] completo al `byte_offset` (0-based in byte).
     pub fn context_at(&self, byte_offset: usize) -> SyntaxContext {
-        match &self.tree {
-            Some(tree) => context::compute_context_at(tree, &self.source, byte_offset),
-            None => SyntaxContext::default(),
-        }
+        lexical::analyze(&self.source, byte_offset)
     }
 
     /// Estrae tutti i pacchetti dichiarati in `\usepackage[...]{pkg1,pkg2}` e
     /// `\RequirePackage[...]{pkg1,pkg2}`, trimmando gli spazi ed evitando duplicati.
+    ///
+    /// Il risultato del CST e' integrato con una scansione lessicale del testo: se la grammatica
+    /// non riconosce una dichiarazione (codice incompleto, scanner esterno assente) non si perde.
     pub fn extract_packages(&self) -> Vec<String> {
-        match &self.tree {
+        let dal_cst = match &self.tree {
             Some(tree) => extractors::extract_packages_from_tree(tree, &self.source),
             None => Vec::new(),
-        }
+        };
+        unisci(dal_cst, lexical::packages(&self.source))
     }
 
     pub fn extract_inputs(&self) -> Vec<String> {
-        match self.tree.as_ref() {
+        let dal_cst = match self.tree.as_ref() {
             Some(tree) => extractors::extract_inputs_from_tree(tree, &self.source),
             None => Vec::new(),
-        }
+        };
+        unisci(dal_cst, lexical::inputs(&self.source))
     }
 
     pub fn extract_classes(&self) -> Vec<String> {
-        match self.tree.as_ref() {
+        let dal_cst = match self.tree.as_ref() {
             Some(tree) => extractors::extract_classes_from_tree(tree, &self.source),
             None => Vec::new(),
-        }
+        };
+        unisci(dal_cst, lexical::classes(&self.source))
     }
 
-    /// Estrae tutte le chiavi dichiarate in `\label{chiave}` nel CST corrente, senza duplicati.
+    /// Estrae tutte le chiavi dichiarate in `\label{chiave}`, senza duplicati.
     pub fn extract_labels(&self) -> Vec<String> {
-        match &self.tree {
+        let dal_cst = match &self.tree {
             Some(tree) => extractors::extract_labels_from_tree(tree, &self.source),
             None => Vec::new(),
-        }
+        };
+        unisci(dal_cst, lexical::labels(&self.source))
     }
 
     /// Aggiorna incrementalmente `self.source` leggendo solo le righe coinvolte da `edit`.
@@ -662,5 +684,31 @@ mod tests {
             st.extract_labels(),
             vec!["sec:intro".to_string(), "eq:eulero".to_string()]
         );
+    }
+
+    #[test]
+    fn contesto_matematico_durante_la_digitazione_di_begin() {
+        let doc = "\\begin{equation}\n  \\begin{ca";
+        let ctx = context_in_text(doc, doc.len());
+        assert_eq!(ctx.zone, DocumentZone::Math);
+        assert_eq!(ctx.active_env.as_deref(), Some("equation"));
+        assert_eq!(
+            ctx.inside_arg,
+            Some(CommandArgContext {
+                command: "begin".into(),
+                arg_index: 0,
+            })
+        );
+
+        let mut st = SyntaxTree::new().unwrap();
+        st.parse_str(doc).unwrap();
+        assert_eq!(st.context_at(doc.len()), ctx);
+    }
+
+    #[test]
+    fn pacchetti_trovati_anche_se_il_cst_non_li_riconosce() {
+        let mut st = SyntaxTree::new().unwrap();
+        st.parse_str("\\usepackage{amsmath}\n\\begin{document}\n").unwrap();
+        assert!(st.extract_packages().contains(&"amsmath".to_string()));
     }
 }

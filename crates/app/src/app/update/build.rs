@@ -1,6 +1,7 @@
-use super::io::salva;
+use super::editor::stesso_file;
+use super::io::salva_progetto;
 use crate::app::scheduler::{Richiesta, Termine};
-use crate::app::{BuildEventMsg, IoMessage, Message, Telchar};
+use crate::app::{BuildEventMsg, IoMessage, Message, SalvatiProgetto, Telchar};
 use crate::io::IoError;
 use iced::futures::stream::{self, Stream};
 use iced::Task;
@@ -9,7 +10,10 @@ use telchar_build::{
     start, BuildEvent, BuildHandle, BuildId, BuildRequest, CompileError, CompileOutput,
     EventReceiver,
 };
-use telchar_core::{parse_magic_comments, BuildProfile};
+use telchar_core::{
+    parse_magic_comments, resolve_files, risolvi_motore, risolvi_radice, BuildProfile,
+};
+use telchar_lsp::LspRequest;
 
 fn flusso_eventi(rx: EventReceiver) -> impl Stream<Item = BuildEvent> {
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) })
@@ -30,8 +34,18 @@ impl Telchar {
             }
             Richiesta::Avvia(id) => {
                 self.stato = "Salvataggio...".into();
+                // Prima di compilare `Project::root` si salvano TUTTI i buffer modificati del
+                // progetto (un `\include` legge i file da disco), non solo quello attivo.
+                let altri = self.altre_schede_modificate();
+                for (p, t) in &altri {
+                    self.registro_fs.registra_scrittura(p, t);
+                }
+                let testo = self.contenuto.text();
+                if let Some(p) = &self.file_corrente {
+                    self.registro_fs.registra_scrittura(p, &testo);
+                }
                 Task::perform(
-                    salva(self.file_corrente.clone(), self.contenuto.text()),
+                    salva_progetto(self.file_corrente.clone(), testo, altri),
                     move |r| Message::Io(IoMessage::SalvatoPerCompilare(id, r)),
                 )
             }
@@ -59,19 +73,31 @@ impl Telchar {
     pub(crate) fn salvato_per_compilare(
         &mut self,
         id: BuildId,
-        risultato: Result<PathBuf, IoError>,
+        risultato: Result<SalvatiProgetto, IoError>,
     ) -> Task<Message> {
         // Build annullata o superata durante il salvataggio.
         if !self.scheduler.e_corrente(id) {
             return Task::none();
         }
         match risultato {
-            Ok(path) => {
+            Ok(salvati) => {
                 // `modificato` si azzera qui (al salvataggio), non a fine compilazione:
                 // cosi' le modifiche fatte mentre il motore gira non vengono "perse".
+                for p in &salvati.altri {
+                    if let Some(i) = self.indice_scheda(p) {
+                        if i != self.scheda_attiva {
+                            self.schede[i].modificato = false;
+                        }
+                    }
+                    self.conflitti.retain(|c| !stesso_file(&c.path, p));
+                    // I server hanno gia' il testo (sincronizzato al cambio scheda): basta didSave.
+                    self.lsp_invia(LspRequest::DidSave { path: p.to_path_buf() });
+                }
+                let path = salvati.attivo;
                 self.modificato = false;
                 self.file_corrente = Some(path.clone());
-                // Il salvataggio vale anche per il server LSP (didSave, o didOpen al primo salvataggio).
+                self.conflitti.retain(|c| !stesso_file(&c.path, &path));
+                // Il salvataggio vale anche per i server LSP (didSave, o didOpen al primo salvataggio).
                 self.lsp_dopo_salvataggio(&path);
                 self.avvia_esecuzione(id, path)
             }
@@ -89,14 +115,29 @@ impl Telchar {
     }
 
     fn avvia_esecuzione(&mut self, id: BuildId, path: PathBuf) -> Task<Message> {
-        let magic = parse_magic_comments(&self.contenuto.text());
-        let root = match (&magic.root, path.parent()) {
-            (Some(r), Some(cartella)) => cartella.join(r),
-            (Some(r), None) => r.clone(),
-            (None, _) => path.clone(),
+        let testo = self.contenuto.text();
+        let magic = parse_magic_comments(&testo);
+        // Un file incluso (magic root, oppure senza `\documentclass` con un progetto aperto) si
+        // compila sempre dalla radice del progetto. Percorso assoluto e normalizzato.
+        let root = risolvi_radice(
+            &path,
+            &testo,
+            self.progetto.as_ref().map(|p| p.root.as_path()),
+        );
+        // Precedenza: magic comment > motore scelto (profilo o toolbar).
+        let motore = risolvi_motore(&magic, self.motore);
+        let profile = self
+            .impostazioni
+            .profile(&self.profilo)
+            .cloned()
+            .unwrap_or_else(BuildProfile::builtin_final)
+            .with_engine(motore);
+        // Primo progetto (buffer senza nome appena salvato): la radice diventa il progetto.
+        let task_progetto = if self.progetto.is_none() {
+            self.imposta_progetto(root.clone())
+        } else {
+            Task::none()
         };
-        let motore = magic.program.unwrap_or(self.motore);
-        let profile = BuildProfile::from_preset(self.profilo).with_engine(motore);
         let impronta_precedente = self
             .impronta_bib
             .as_ref()
@@ -117,9 +158,12 @@ impl Telchar {
         });
         self.canceller = Some(canceller);
 
-        Task::run(flusso_eventi(events), |evento| {
-            Message::Build(BuildEventMsg::Evento(evento))
-        })
+        Task::batch([
+            task_progetto,
+            Task::run(flusso_eventi(events), |evento| {
+                Message::Build(BuildEventMsg::Evento(evento))
+            }),
+        ])
     }
 
     pub(crate) fn update_build(&mut self, messaggio: BuildEventMsg) -> Task<Message> {
@@ -161,7 +205,7 @@ impl Telchar {
                 self.imposta_log(&out.log_output);
                 // Gli errori della build sono autorevoli: restano separati dagli avvisi live
                 // dell'LSP e la vista unificata li mostra per primi.
-                self.build_diagnostics = out.diagnostics.clone();
+                self.build_diagnostics = self.diagnostiche_assolute(out.diagnostics.clone());
                 self.ricalcola_diagnostiche();
                 self.impronta_bib = match (&self.radice_build, &out.impronta) {
                     (Some(radice), Some(impronta)) => Some((radice.clone(), impronta.clone())),
@@ -177,7 +221,7 @@ impl Telchar {
             Err(err) => {
                 self.stato = format!("Errore di compilazione (codice: {:?})", err.exit_code);
                 self.imposta_log(&err.log_output);
-                self.build_diagnostics = err.diagnostics;
+                self.build_diagnostics = self.diagnostiche_assolute(err.diagnostics);
                 self.ricalcola_diagnostiche();
                 Task::none()
             }
@@ -194,6 +238,18 @@ impl Telchar {
         self.stato = "Compilazione annullata".into();
         self.imposta_log("Compilazione annullata.");
         self.dopo_build(termine, Task::none())
+    }
+
+    /// I percorsi del log sono relativi alla cartella da cui e' partito TeX (la radice della
+    /// build): li si rende assoluti e normalizzati, cosi' coincidono con i percorsi delle schede
+    /// e con le chiavi delle diagnostiche LSP.
+    fn diagnostiche_assolute(
+        &self,
+        mut diagnostiche: Vec<telchar_core::Diagnostic>,
+    ) -> Vec<telchar_core::Diagnostic> {
+        let base = self.cartella_base().unwrap_or_default();
+        resolve_files(&mut diagnostiche, &base);
+        diagnostiche
     }
 
     /// Una richiesta arrivata durante la build produce una sola nuova build.

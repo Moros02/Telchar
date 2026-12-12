@@ -2,29 +2,39 @@ mod message;
 mod scheduler;
 mod update;
 
-pub use message::{BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg};
+pub use message::{
+    BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg, SalvatiProgetto,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServerId {
+    Texlab,
+    #[allow(dead_code)]
+    Ltex,
+}
 
 use crate::command::{self, Command};
-use crate::ui::layout::LayoutMessage;
 use crate::editor::cwl::CwlState;
+use crate::fs_logic::RegistroFs;
+use crate::settings_io;
+use crate::ui::layout::LayoutMessage;
+use iced::event::{self, Event};
 use iced::keyboard;
 use iced::widget::{image, scrollable, text_editor};
 use iced::{mouse, window, Point, Subscription, Task};
 use scheduler::BuildScheduler;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::cwl::RankedCandidate;
-use telchar_core::{BuildArtifacts, Diagnostic, Engine, OutlineSymbol, Preset};
+use telchar_core::{
+    BuildArtifacts, CompletionCandidate, Diagnostic, Engine, OutlineSymbol, Project, Settings,
+    SourceLocation,
+};
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
 use telchar_pdf::{PageSize, PdfOverlay, PdfWorker};
 use telchar_syntax::SyntaxTree;
-use iced::event::{self, Event};
-
-
-
-const TEMPLATE: &str = include_str!("../template.tex");
 
 /// Altezza assunta per il viewer PDF finche' non arriva il primo evento di scorrimento.
 const ALTEZZA_VISTA_INIZIALE: f32 = 1600.0;
@@ -66,6 +76,66 @@ pub struct MenuPdf {
     pub contenuto: Point,
 }
 
+/// Scheda parcheggiata in background (`schede[scheda_attiva]` e' sempre un segnaposto).
+pub struct Scheda {
+    pub path: Option<PathBuf>,
+    pub contenuto: text_editor::Content,
+    pub syntax: SyntaxTree,
+    pub modificato: bool,
+    pub scroll_y: f32,
+}
+
+impl Scheda {
+    pub fn segnaposto() -> Self {
+        Self {
+            path: None,
+            contenuto: text_editor::Content::new(),
+            syntax: SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita"),
+            modificato: false,
+            scroll_y: 0.0,
+        }
+    }
+
+    pub fn nuova(path: Option<PathBuf>, testo: &str) -> Self {
+        let mut syntax =
+            SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
+        let _ = syntax.parse_str(testo);
+        Self {
+            path,
+            contenuto: text_editor::Content::with_text(testo),
+            syntax,
+            modificato: false,
+            scroll_y: 0.0,
+        }
+    }
+}
+
+/// Conflitto tra buffer in memoria e file modificato esternamente su disco.
+#[derive(Debug, Clone)]
+pub struct Conflitto {
+    pub path: PathBuf,
+    pub testo_disco: String,
+}
+
+/// Pannello mostrato nella barra laterale sinistra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PannelloLaterale {
+    #[default]
+    Outline,
+    File,
+}
+
+/// Stato della barra Find & Replace dell'editor.
+#[derive(Debug, Clone, Default)]
+pub struct RicercaState {
+    pub visibile: bool,
+    pub sostituisci: bool,
+    pub query: String,
+    pub rimpiazzo: String,
+    pub totale: usize,
+    pub messaggio: Option<String>,
+}
+
 /// Popup di completamento aperto sull'editor.
 #[derive(Debug, Clone)]
 pub struct CompletionState {
@@ -82,10 +152,35 @@ pub struct CompletionState {
     /// Angolo in basso a sinistra del cursore, in coordinate del contenuto dello scrollable
     /// (stima: vedi `editor::metriche`).
     pub ancora: Point,
+    /// Ultimi candidati ricevuti dall'LSP: a ogni tasto si rifa' il ranking con questi, cosi'
+    /// Backspace e nuovi caratteri non perdono voci ne' fondono dati superati.
+    pub lsp_candidati: Vec<CompletionCandidate>,
+    /// Il token digitato e' un comando (inizia con `\`): se il `\` viene cancellato il popup si chiude.
+    pub e_comando: bool,
+    /// Lunghezza (in caratteri) del prefisso con cui sono stati richiesti `lsp_candidati`.
+    pub prefisso_lsp_len: usize,
+}
+
+/// Richiesta di completamento inviata all'LSP e non ancora risposta. La risposta si applica
+/// solo se e' l'ultima richiesta e il cursore e' ancora nello stesso token: altrimenti una
+/// risposta tardiva riaprirebbe il popup dopo Esc o in un altro punto del testo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RichiestaCompletamento {
+    pub req_id: u64,
+    /// Riga (0-based) del cursore alla richiesta.
+    pub riga: usize,
+    /// Colonna (byte) dell'inizio del token alla richiesta.
+    pub da_colonna: usize,
+    /// Richiesta con Ctrl+Spazio (vale anche nei commenti).
+    pub esplicito: bool,
 }
 
 pub struct Telchar {
-    // --- documento ---
+    // --- documento e schede ---
+    pub schede: Vec<Scheda>,
+    pub scheda_attiva: usize,
+    pub chiusura_pendente: Option<usize>,
+    pub template: String,
     pub file_corrente: Option<PathBuf>,
     pub contenuto: text_editor::Content,
     pub syntax: SyntaxTree,
@@ -108,6 +203,17 @@ pub struct Telchar {
     /// Menu contestuale dell'editor aperto in questa posizione.
     pub menu_editor: Option<Point>,
     pub menu_opzioni: bool,
+    pub ricerca: RicercaState,
+
+    // --- progetto e file system ---
+    pub progetto: Option<Project>,
+    pub elenco_progetto: Vec<PathBuf>,
+    pub registro_fs: RegistroFs,
+    pub fs_token: u64,
+    pub fs_debounce: HashMap<PathBuf, u64>,
+    pub conflitti: Vec<Conflitto>,
+    pub config_globale: Option<String>,
+    pub impostazioni: Settings,
 
     // --- LSP ---
     pub lsp: Option<LspClient>,
@@ -115,6 +221,8 @@ pub struct Telchar {
     pub lsp_stato: String,
     /// Documento aperto presso il server.
     pub lsp_doc: Option<PathBuf>,
+    /// Insieme dei percorsi attualmente aperti presso il server LSP.
+    pub lsp_aperti: HashSet<PathBuf>,
     pub lsp_version: i32,
     /// Modifiche all'editor non ancora inviate con `didChange`.
     pub lsp_sporco: bool,
@@ -129,12 +237,15 @@ pub struct Telchar {
     pub lsp_diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
     pub outline: Vec<OutlineSymbol>,
     pub mostra_outline: bool,
+    pub pannello: PannelloLaterale,
     pub completamento: Option<CompletionState>,
+    /// Risposta di completamento attesa dall'LSP (vedi `RichiestaCompletamento`).
+    pub completamento_richiesta: Option<RichiestaCompletamento>,
 
     // --- build ---
     pub scheduler: BuildScheduler,
     pub canceller: Option<BuildCanceller>,
-    pub profilo: Preset,
+    pub profilo: String,
     pub motore: Engine,
     /// Radice dell'ultima build (puo' differire dal file aperto: `% !TeX root`).
     pub radice_build: Option<PathBuf>,
@@ -149,6 +260,7 @@ pub struct Telchar {
     pub pdf_artifacts: Option<BuildArtifacts>,
     pub pdf_pagine: Vec<PageSize>,
     pub pdf_layout: Option<PageLayout>,
+    pub pdf_hash: Option<u64>,
     /// Pagine rasterizzate allo zoom corrente: pagina -> (generation, handle).
     pub pagine_pdf: HashMap<usize, (u64, image::Handle)>,
     pub pagine_richieste: HashSet<usize>,
@@ -171,14 +283,25 @@ pub struct Telchar {
 impl Telchar {
     pub fn new() -> (Self, Task<Message>) {
         let (pdf_worker, task_pdf, errore_pdf) = Self::avvia_worker_pdf();
-        let mut syntax = SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
-        let _ = syntax.parse_str(TEMPLATE);
+        let config_globale = settings_io::leggi_config_globale();
+        let (impostazioni, _) = settings_io::costruisci(config_globale.as_deref(), None, None);
+        let template = settings_io::carica_template(&impostazioni);
+        let mut syntax =
+            SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
+        let _ = syntax.parse_str(&template);
         let cwl = CwlState::load();
+        let profilo_def = impostazioni.default_profile();
+        let profilo = profilo_def.name;
+        let motore = profilo_def.engine;
         let (lsp, task_lsp) = Self::avvia_lsp();
         (
             Self {
+                schede: vec![Scheda::segnaposto()],
+                scheda_attiva: 0,
+                chiusura_pendente: None,
+                contenuto: text_editor::Content::with_text(&template),
+                template,
                 file_corrente: None,
-                contenuto: text_editor::Content::with_text(TEMPLATE),
                 syntax,
                 cwl,
                 log_content: text_editor::Content::with_text(
@@ -194,10 +317,21 @@ impl Telchar {
                 editor_cursor: None,
                 menu_editor: None,
                 menu_opzioni: false,
+                ricerca: RicercaState::default(),
+
+                progetto: None,
+                elenco_progetto: Vec::new(),
+                registro_fs: RegistroFs::default(),
+                fs_token: 0,
+                fs_debounce: HashMap::new(),
+                conflitti: Vec::new(),
+                config_globale,
+                impostazioni,
 
                 lsp,
                 lsp_stato: "LSP: avvio...".into(),
                 lsp_doc: None,
+                lsp_aperti: HashSet::new(),
                 lsp_version: 0,
                 lsp_sporco: false,
                 lsp_edit_token: 0,
@@ -209,12 +343,14 @@ impl Telchar {
                 lsp_diagnostics: BTreeMap::new(),
                 outline: Vec::new(),
                 mostra_outline: true,
+                pannello: PannelloLaterale::Outline,
                 completamento: None,
+                completamento_richiesta: None,
 
                 scheduler: BuildScheduler::default(),
                 canceller: None,
-                profilo: Preset::Final,
-                motore: Engine::PdfLatex,
+                profilo,
+                motore,
                 radice_build: None,
                 impronta_bib: None,
 
@@ -223,6 +359,7 @@ impl Telchar {
                 pdf_artifacts: None,
                 pdf_pagine: Vec::new(),
                 pdf_layout: None,
+                pdf_hash: None,
                 pagine_pdf: HashMap::new(),
                 pagine_richieste: HashSet::new(),
                 zoom_milli: ZOOM_MILLI_100,
@@ -256,6 +393,11 @@ impl Telchar {
         let sub_tastiera = keyboard::on_key_press(|key, modifiers| {
             command::da_tasto(&key, modifiers).map(Message::Command)
         });
+        let sub_watcher = match &self.progetto {
+            Some(progetto) => crate::watcher::subscription(progetto.dir().to_path_buf())
+                .map(|e| Message::Io(IoMessage::Fs(e))),
+            None => Subscription::none(),
+        };
 
         let sub_layout = if self.layout.trascinamento.is_some() {
             event::listen_with(|evento, _stato, _id| match evento {
@@ -272,7 +414,7 @@ impl Telchar {
             Subscription::none()
         };
 
-        Subscription::batch([sub_tastiera, sub_layout])
+        Subscription::batch([sub_tastiera, sub_layout, sub_watcher])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -284,8 +426,8 @@ impl Telchar {
             Message::Pdf(m) => self.update_pdf(m),
             Message::Lsp(m) => self.update_lsp(m),
             Message::Layout(msg) => {
-            self.layout.update(msg, self.mostra_outline);
-            Task::none()
+                self.layout.update(msg, self.mostra_outline);
+                Task::none()
             }
         }
     }
@@ -295,7 +437,38 @@ impl Telchar {
         self.menu_editor = None;
         self.menu_pdf = None;
         self.menu_opzioni = false;
-        self.completamento = None;
+        self.chiudi_completamento();
+    }
+
+    /// Percorso da mostrare nel pannello log relativo alla radice di progetto (se possibile).
+    pub(crate) fn percorso_relativo(&self, file: impl AsRef<Path>) -> String {
+        let p = file.as_ref();
+        if let Some(base) = self.cartella_base() {
+            if let Ok(rel) = p.strip_prefix(&base) {
+                return rel.display().to_string();
+            }
+        }
+        p.display().to_string()
+    }
+
+    /// Comando da eseguire cliccando su una diagnostica nel pannello log.
+    pub(crate) fn comando_per_diagnostica(&self, d: &Diagnostic) -> Command {
+        if let Some(file) = &d.file {
+            let p = Path::new(file);
+            let risolto = if p.is_absolute() {
+                Some(p.to_path_buf())
+            } else {
+                self.cartella_base().map(|base| base.join(p))
+            };
+            if let Some(path) = risolto {
+                return Command::GoToSource(SourceLocation {
+                    file: path,
+                    line: d.line,
+                    column: d.column,
+                });
+            }
+        }
+        Command::GoToLine(d.line)
     }
 
     fn apri_file_config_cwl(&mut self, path: PathBuf) -> Task<Message> {
@@ -304,13 +477,7 @@ impl Telchar {
             let _ = std::fs::create_dir_all(cartella);
         }
         let testo = std::fs::read_to_string(&path).unwrap_or_default();
-        self.contenuto = text_editor::Content::with_text(&testo);
-        crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
-        self.file_corrente = Some(path.clone());
-        self.modificato = false;
-        self.stato = format!("Modifica configurazione CWL: {}", path.display());
-        self.lsp_apri_documento(path, testo);
-        Task::none()
+        self.apri_in_scheda(path, testo)
     }
 
     fn update_command(&mut self, comando: Command) -> Task<Message> {
@@ -320,16 +487,12 @@ impl Telchar {
             Command::Save => self.salva_file(),
             Command::Build => self.avvia_build(),
             Command::BuildWith(nome) => {
-                if let Some(preset) = Preset::from_name(&nome) {
-                    self.profilo = preset;
-                }
+                self.profilo = nome;
                 self.avvia_build()
             }
             Command::CancelBuild => self.annulla_build(),
             Command::SelectProfile(nome) => {
-                if let Some(preset) = Preset::from_name(&nome) {
-                    self.profilo = preset;
-                }
+                self.profilo = nome;
                 Task::none()
             }
             Command::SelectEngine(motore) => {
@@ -338,7 +501,6 @@ impl Telchar {
             }
             Command::GoToLine(riga) => self.vai_a_riga(riga),
             Command::ForwardSearch => {
-                // Vale anche per la voce "Vai al PDF" del menu contestuale: la chiude.
                 self.chiudi_menu();
                 self.forward_search()
             }
@@ -347,7 +509,14 @@ impl Telchar {
             Command::PdfZoomIn => self.zoom_in(),
             Command::PdfZoomOut => self.zoom_out(),
             Command::CloseContextMenu => {
+                let aveva_menu = self.menu_editor.is_some()
+                    || self.menu_pdf.is_some()
+                    || self.menu_opzioni
+                    || self.completamento.is_some();
                 self.chiudi_menu();
+                if !aveva_menu && self.ricerca.visibile {
+                    return self.chiudi_ricerca();
+                }
                 Task::none()
             }
             Command::SaveAs => Task::none(),
@@ -400,8 +569,6 @@ impl Telchar {
                     })
                 })
             }
-
-
             Command::GoToDefinition => self.vai_a_definizione(),
             Command::TriggerCompletion => {
                 self.richiedi_completamento(true);
@@ -419,12 +586,52 @@ impl Telchar {
             Command::CompletionSelect(posizione) => self.completamento_seleziona(posizione),
             Command::EditSupersede => self.apri_file_config_cwl(self.cwl.supersede_path.clone()),
             Command::EditScores => self.apri_file_config_cwl(self.cwl.scores_path.clone()),
-            Command::ToggleOptionsMenu => {
+            Command::ToggleMenuOpzioni => {
                 let aperto = self.menu_opzioni;
                 self.chiudi_menu();
                 self.menu_opzioni = !aperto;
                 Task::none()
             }
+            Command::SwitchTab(i) => self.attiva_scheda(i),
+            Command::CloseTab(i) => self.chiudi_scheda(i),
+            Command::CloseActiveTab => self.chiudi_scheda(self.scheda_attiva),
+            Command::NextTab => {
+                let n = self.schede.len();
+                if n > 1 {
+                    self.attiva_scheda((self.scheda_attiva + 1) % n)
+                } else {
+                    Task::none()
+                }
+            }
+            Command::PrevTab => {
+                let n = self.schede.len();
+                if n > 1 {
+                    self.attiva_scheda((self.scheda_attiva + n - 1) % n)
+                } else {
+                    Task::none()
+                }
+            }
+            Command::OpenProjectFile(path) => self.apri_file_progetto(path),
+            Command::GoToSource(loc) => self.vai_a_sorgente(loc),
+            Command::ShowOutlinePanel => {
+                self.pannello = PannelloLaterale::Outline;
+                self.mostra_outline = true;
+                Task::none()
+            }
+            Command::ShowFilesPanel => {
+                self.pannello = PannelloLaterale::File;
+                self.mostra_outline = true;
+                Task::none()
+            }
+            Command::OpenFind => self.apri_ricerca(false),
+            Command::OpenReplace => self.apri_ricerca(true),
+            Command::CloseFind => self.chiudi_ricerca(),
+            Command::FindNext => self.cerca(true),
+            Command::FindPrev => self.cerca(false),
+            Command::ReplaceOne => self.sostituisci_corrente(),
+            Command::ReplaceAll => self.sostituisci_tutto(),
+            Command::ReloadExternal => self.conflitto_ricarica(),
+            Command::IgnoreExternal => self.conflitto_ignora(),
         }
     }
 }

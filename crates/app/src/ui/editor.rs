@@ -1,5 +1,6 @@
 use super::completion;
 use super::stile;
+use super::{ricerca, schede};
 use super::toolbar::strato_menu_voci;
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::command::Command;
@@ -8,7 +9,9 @@ use iced::keyboard::{key::Named, Key};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
 use iced::widget::text_editor::{Binding, KeyPress, Status};
-use iced::widget::{container, mouse_area, responsive, row, scrollable, text, text_editor, Stack};
+use iced::widget::{
+    container, mouse_area, responsive, row, scrollable, text, text_editor, Column, Stack,
+};
 use iced::{Color, Element, Fill, Font, Padding};
 
 fn comando(c: Command) -> Option<Binding<Message>> {
@@ -62,6 +65,8 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
     Binding::from_key_press(premuto)
 }
 
+/// Schede, banner e barra di ricerca stanno sopra l'editor (vedi fondo della funzione).
+///
 /// Editor con numeri di riga, a-capo automatico e una sola barra di scorrimento
 /// sottile. L'editor ha altezza "Shrink" (cresce con il testo) ed e' dentro uno
 /// `scrollable` insieme al gutter, cosi' i due scorrono insieme.
@@ -137,7 +142,18 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             Message::Editor(EditorMessage::ChiudiMenu),
         ));
     }
-    pila.into()
+
+    // Sopra l'area di editing (e quindi senza spostare le coordinate di popup e menu, che sono
+    // relative allo `Stack`): schede, banner di modifica esterna, barra di ricerca.
+    let mut colonna: Column<'_, Message> = Column::new().width(Fill).height(Fill);
+    colonna = colonna.push(schede::barra(app));
+    if let Some(conflitto) = app.conflitto_attivo() {
+        colonna = colonna.push(schede::banner(conflitto));
+    }
+    if app.ricerca.visibile {
+        colonna = colonna.push(ricerca::barra(app));
+    }
+    colonna.push(pila).into()
 }
 
 #[cfg(test)]

@@ -9,11 +9,11 @@ pub mod ranker;
 pub mod user_config;
 
 pub use parser::{
-    command_key, load_dictionary, parse_cwl, CwlDictionary, DictEntry, ZoneMask,
+    command_key, decode_cwl_bytes, load_dictionary, parse_cwl, CwlDictionary, DictEntry, ZoneMask,
 };
 pub use ranker::{
-    arg_kind, frecency_bonus, frecency_weight, merge_and_rank, ArgKind, LocalSources, RankInput,
-    RankOptions, RankTier, RankedCandidate, BONUS_CONTESTO, FRECENCY_MAX,
+    arg_kind, env_kind, frecency_bonus, frecency_weight, merge_and_rank, ArgKind, EnvKind,
+    LocalSources, RankInput, RankOptions, RankTier, RankedCandidate, BONUS_CONTESTO, FRECENCY_MAX,
 };
 pub use user_config::{
     create_if_missing, now_unix_secs, parse_supersede, read_to_string_opt, write_atomic,
