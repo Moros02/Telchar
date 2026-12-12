@@ -44,12 +44,14 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
                 ));
         }
 
+        let tema_editor = app.tema_editor();
+
         // 2. Colonna centrale: Editor + divisore orizzontale + Terminale
         let colonna_centrale = column![
             container(editor::view(app))
                 .width(Fill)
                 .height(Length::Fixed(geo.altezza_editor))
-                .style(stile::contenitore_editor),
+                .style(move |t| stile::contenitore_editor(t, &tema_editor)),
             divisore_orizzontale(
                 Divisore::EditorTerminale,
                 attivo == Some(Divisore::EditorTerminale),
@@ -89,7 +91,16 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .into();
 
         if app.menu_opzioni {
-            Stack::with_children(vec![base, toolbar::menu_opzioni_classico(app.cwl.lock_scores)]).into()
+            Stack::with_children(vec![
+                base,
+                toolbar::menu_opzioni_classico(
+                    app.cwl.lock_scores,
+                    app.menu_temi_aperto,
+                    &app.impostazioni.available_themes(),
+                    &app.impostazioni.editor_theme,
+                ),
+            ])
+            .into()
         } else {
             base
         }

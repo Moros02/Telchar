@@ -2,10 +2,11 @@ use super::stile;
 use crate::app::{Message, Telchar};
 use crate::command::Command;
 use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, pick_list, row, text,
+    button, column, container, horizontal_space, mouse_area, pick_list, row, text, Column, Row,
+    Space,
 };
-use iced::{Alignment, Element, Fill, Length, Padding, Point};
-use telchar_core::Engine;
+use iced::{Alignment, Background, Element, Fill, Length, Padding, Point};
+use telchar_core::{EditorTheme, Engine};
 
 /// Padding che porta l'angolo in alto a sinistra di un elemento nel punto `p`
 /// (coordinate relative al contenitore). Le coordinate negative si portano a zero.
@@ -189,64 +190,83 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         .style(stile::contenitore_slate)
         .into()
 }
-/// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore.
-pub fn menu_opzioni_classico(lock_scores: bool) -> Element<'static, Message> {
-    let voce_supersede = button(text("Modifica comandi prioritari (supersede.tcwl)").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::EditSupersede));
 
-    let voce_scores = button(text("Modifica punteggi (scores.tcwl)").size(12))
+fn voce_menu_standard<'a>(etichetta: &'a str, comando: Command) -> Element<'a, Message> {
+    let btn = button(text(etichetta).size(12))
         .padding([6, 12])
         .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::EditScores));
+        .style(|t, s| stile::bottone_voce_menu(t, s, false))
+        .on_press(Message::Command(comando));
+
+    mouse_area(btn)
+        .on_enter(Message::HoverMenuTemi(false))
+        .into()
+}
+
+/// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore, con sottomenu
+/// laterale "Temi" che si apre a destra al passaggio del mouse.
+pub fn menu_opzioni_classico(
+    lock_scores: bool,
+    menu_temi_aperto: bool,
+    temi: &[EditorTheme],
+    tema_attivo_id: &str,
+) -> Element<'static, Message> {
+    let riga_temi = row![
+        text("Temi").size(12),
+        horizontal_space(),
+        text("▸").size(12).color(stile::TESTO_ATTENUATO),
+    ]
+    .width(Fill)
+    .align_y(Alignment::Center);
+
+    let btn_temi = button(riga_temi)
+        .padding([6, 12])
+        .width(Fill)
+        .style(move |t, s| stile::bottone_voce_menu(t, s, menu_temi_aperto))
+        .on_press(Message::HoverMenuTemi(!menu_temi_aperto));
+
+    let voce_temi = mouse_area(btn_temi).on_enter(Message::HoverMenuTemi(true));
+
+    let separatore = container(Space::new(Fill, Length::Fixed(1.0)))
+        .width(Fill)
+        .height(Length::Fixed(1.0))
+        .style(|_t| container::Style {
+            background: Some(Background::Color(stile::BORDO_SEPARATORE)),
+            ..container::Style::default()
+        });
 
     let etichetta_blocco = if lock_scores {
         "Sblocca aggiornamento pesi (bloccato)"
     } else {
         "Blocca aggiornamento pesi"
     };
-    let voce_blocco_pesi = button(text(etichetta_blocco).size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::ToggleLockScores));
 
-    let voce_nuovo_tcwl = button(text("Nuovo dizionario .tcwl (senza pesi)...").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::NewUserTcwl));
-
-    let voce_importa = button(text("Importa preset utente (sovrascrive)...").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::ImportUserCwl));
-
-    let voce_esporta_tcwl = button(text("Esporta preset utente (.tcwl)...").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::ExportUserCwl));
-
-    let voce_esporta_cwl = button(text("Esporta preset utente (.cwl TeXstudio)...").size(12))
-        .padding([6, 12])
-        .width(Fill)
-        .style(button::text)
-        .on_press(Message::Command(Command::ExportUserCwlAsCwl));
-
-    let tendina = container(
+    let tendina_opzioni = container(
         column![
-            voce_supersede,
-            voce_scores,
-            voce_blocco_pesi,
-            voce_nuovo_tcwl,
-            voce_importa,
-            voce_esporta_tcwl,
-            voce_esporta_cwl,
+            voce_temi,
+            separatore,
+            voce_menu_standard(
+                "Modifica comandi prioritari (supersede.tcwl)",
+                Command::EditSupersede
+            ),
+            voce_menu_standard("Modifica punteggi (scores.tcwl)", Command::EditScores),
+            voce_menu_standard(etichetta_blocco, Command::ToggleLockScores),
+            voce_menu_standard(
+                "Nuovo dizionario .tcwl (senza pesi)...",
+                Command::NewUserTcwl
+            ),
+            voce_menu_standard(
+                "Importa preset utente (sovrascrive)...",
+                Command::ImportUserCwl
+            ),
+            voce_menu_standard(
+                "Esporta preset utente (.tcwl)...",
+                Command::ExportUserCwl
+            ),
+            voce_menu_standard(
+                "Esporta preset utente (.cwl TeXstudio)...",
+                Command::ExportUserCwlAsCwl
+            ),
         ]
         .spacing(2)
         .width(Length::Fixed(330.0)),
@@ -254,10 +274,45 @@ pub fn menu_opzioni_classico(lock_scores: bool) -> Element<'static, Message> {
     .padding(4)
     .style(container::bordered_box);
 
-    container(tendina)
+    let mut riga_menu: Row<'static, Message> = Row::new()
+        .spacing(2)
+        .align_y(Alignment::Start)
+        .push(tendina_opzioni);
+
+    if menu_temi_aperto {
+        let mut voci_temi: Column<'static, Message> =
+            Column::new().spacing(2).width(Length::Fixed(220.0));
+
+        for tema in temi {
+            let attivo = tema.id == tema_attivo_id;
+            let prefisso = if attivo { "✓ " } else { "   " };
+            let etichetta = format!("{prefisso}{}", tema.name);
+            let id_tema = tema.id.clone();
+
+            let btn = button(text(etichetta).size(12))
+                .padding([6, 12])
+                .width(Fill)
+                .style(move |t, s| stile::bottone_voce_menu(t, s, attivo))
+                .on_press(Message::Command(Command::SelectTheme(id_tema)));
+
+            voci_temi = voci_temi.push(btn);
+        }
+
+        let tendina_temi = container(voci_temi)
+            .padding(4)
+            .style(container::bordered_box);
+
+        let pannello_temi = mouse_area(tendina_temi).on_enter(Message::HoverMenuTemi(true));
+        riga_menu = riga_menu.push(pannello_temi);
+    }
+
+    let strato = container(riga_menu)
         .padding(padding_menu(Point::new(265.0, 30.0)))
         .width(Fill)
-        .height(Fill)
+        .height(Fill);
+
+    mouse_area(strato)
+        .on_press(Message::Command(Command::CloseContextMenu))
         .into()
 }
 

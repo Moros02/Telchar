@@ -47,6 +47,8 @@ pub enum Command {
     ToggleLockScores,
     /// Apre/chiude il menu a discesa "Opzioni".
     ToggleMenuOpzioni,
+    /// Seleziona e applica un tema dell'editor tramite il suo `id`.
+    SelectTheme(String),
     /// Apre `supersede.tcwl` nell'editor.
     EditSupersede,
     /// Apre `scores.tcwl` nell'editor.

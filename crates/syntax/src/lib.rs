@@ -7,9 +7,11 @@
 mod context;
 mod error;
 mod extractors;
+pub mod highlight;
 pub mod lexical;
 
 pub use error::SyntaxError;
+pub use highlight::{HighlightLineState, SyntaxTokenKind, TokenSpan};
 pub use telchar_core::{CommandArgContext, DocumentZone, SyntaxContext};
 
 use tree_sitter::{InputEdit, Parser, Point, Tree};

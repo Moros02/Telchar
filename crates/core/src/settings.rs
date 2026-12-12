@@ -14,6 +14,7 @@
 use crate::paths::resolve_in;
 use crate::profile::{BuildProfile, Engine, Preset};
 use crate::project::MagicComments;
+use crate::theme::EditorTheme;
 use serde::Deserialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,10 @@ pub struct Settings {
     pub paths: ToolPaths,
     /// File da usare come template di un nuovo documento (sostituisce il `template.tex` incluso).
     pub template: Option<PathBuf>,
+    /// Identificatore del tema attivo dell'editor (es. `"texstudio-classic"`).
+    pub editor_theme: String,
+    /// Temi personalizzati / importati salvati nella configurazione.
+    pub custom_themes: Vec<EditorTheme>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +57,9 @@ pub struct SettingsFile {
     pub build: BuildFile,
     pub paths: ToolPaths,
     pub template: Option<PathBuf>,
+    pub editor_theme: Option<String>,
+    #[serde(rename = "theme")]
+    pub themes: Vec<EditorTheme>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -94,6 +102,25 @@ impl SettingsFile {
     pub fn parse(testo: &str) -> Result<SettingsFile, SettingsError> {
         toml::from_str(testo).map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
     }
+}
+
+/// Aggiorna (o inserisce) la chiave `editor_theme` in un testo TOML esistente preservando
+/// tutte le altre sezioni e impostazioni dell'utente.
+pub fn aggiorna_tema_in_toml(
+    esistente: Option<&str>,
+    theme_id: &str,
+) -> Result<String, SettingsError> {
+    let mut tabella: toml::Table = match esistente {
+        Some(testo) if !testo.trim().is_empty() => toml::from_str(testo)
+            .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))?,
+        _ => toml::Table::new(),
+    };
+    tabella.insert(
+        "editor_theme".to_string(),
+        toml::Value::String(theme_id.to_string()),
+    );
+    toml::to_string_pretty(&tabella)
+        .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
 }
 
 // ----------------------------------------------------------------------------- applicazione
@@ -141,7 +168,7 @@ fn applica_override(
 }
 
 impl Settings {
-    /// Livello 4: i profili predefiniti.
+    /// Livello 4: i profili e il tema predefiniti.
     pub fn builtin() -> Self {
         Self {
             build: BuildSettings {
@@ -154,6 +181,8 @@ impl Settings {
             },
             paths: ToolPaths::default(),
             template: None,
+            editor_theme: EditorTheme::DEFAULT_ID.to_string(),
+            custom_themes: Vec::new(),
         }
     }
 
@@ -171,6 +200,34 @@ impl Settings {
             .or_else(|| self.build.profiles.first())
             .cloned()
             .unwrap_or_else(BuildProfile::builtin_final)
+    }
+
+    /// Cerca un tema per `id` prima tra i temi personalizzati/importati e poi tra i predefiniti.
+    pub fn find_theme(&self, id: &str) -> Option<EditorTheme> {
+        self.custom_themes
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .or_else(|| EditorTheme::builtin_by_id(id))
+    }
+
+    /// Restituisce il tema attivo dell'editor (con ripiego sicuro sul tema predefinito).
+    pub fn active_theme(&self) -> EditorTheme {
+        self.find_theme(&self.editor_theme)
+            .unwrap_or_else(EditorTheme::default_theme)
+    }
+
+    /// Restituisce tutti i temi disponibili (predefiniti + eventuali temi personalizzati/importati).
+    pub fn available_themes(&self) -> Vec<EditorTheme> {
+        let mut elenco = EditorTheme::builtin_themes();
+        for custom in &self.custom_themes {
+            if let Some(esistente) = elenco.iter_mut().find(|t| t.id == custom.id) {
+                *esistente = custom.clone();
+            } else {
+                elenco.push(custom.clone());
+            }
+        }
+        elenco
     }
 
     /// Sovrappone un file. `base` = cartella rispetto a cui si risolvono i percorsi relativi
@@ -218,21 +275,44 @@ impl Settings {
         if let Some(t) = &file.template {
             self.template = Some(risolvi(base, t));
         }
+        for th in file.themes {
+            if th.id.trim().is_empty() {
+                avvisi.push("tema senza `id`: ignorato".to_string());
+                continue;
+            }
+            match self.custom_themes.iter_mut().find(|t| t.id == th.id) {
+                Some(esistente) => *esistente = th,
+                None => self.custom_themes.push(th),
+            }
+        }
+        if let Some(id_tema) = file.editor_theme {
+            if !id_tema.trim().is_empty() {
+                self.editor_theme = id_tema;
+            }
+        }
         avvisi
     }
 
-    /// Controlla che `default_profile` esista; altrimenti torna a `final` con un avviso.
+    /// Controlla che `default_profile` ed `editor_theme` esistano; altrimenti ripiega sui valori predefiniti.
     pub fn valida(&mut self) -> Vec<String> {
-        if self.profile(&self.build.default_profile).is_some() {
-            return Vec::new();
+        let mut avvisi = Vec::new();
+        if self.profile(&self.build.default_profile).is_none() {
+            avvisi.push(format!(
+                "profilo predefinito «{}» inesistente: uso «{}»",
+                self.build.default_profile,
+                Preset::Final.name()
+            ));
+            self.build.default_profile = Preset::Final.name().to_string();
         }
-        let avviso = format!(
-            "profilo predefinito «{}» inesistente: uso «{}»",
-            self.build.default_profile,
-            Preset::Final.name()
-        );
-        self.build.default_profile = Preset::Final.name().to_string();
-        vec![avviso]
+        if self.find_theme(&self.editor_theme).is_none() {
+            avvisi.push(format!(
+                "tema editor «{}» inesistente: uso «{}»",
+                self.editor_theme,
+                EditorTheme::DEFAULT_ID
+            ));
+            self.editor_theme = EditorTheme::DEFAULT_ID.to_string();
+        }
+        avvisi
     }
 
     /// Costruisce le impostazioni dai livelli 4 -> 3 -> 2 (i magic comments, livello 1, si
@@ -293,12 +373,14 @@ pipeline = [
 "#;
 
     #[test]
-    fn builtin_ha_i_tre_profili() {
+    fn builtin_ha_i_tre_profili_e_il_tema_predefinito() {
         let s = Settings::builtin();
         assert_eq!(s.profile_names(), vec!["final", "draft", "fast"]);
         assert_eq!(s.default_profile().name, "final");
         assert_eq!(s.paths, ToolPaths::default());
         assert_eq!(s.template, None);
+        assert_eq!(s.editor_theme, EditorTheme::DEFAULT_ID);
+        assert_eq!(s.active_theme().id, EditorTheme::DEFAULT_ID);
     }
 
     #[test]
@@ -317,6 +399,7 @@ pipeline = [
     #[test]
     fn il_progetto_batte_il_globale_che_batte_il_predefinito() {
         let globale = r#"
+editor_theme = "texstudio-dark"
 [build]
 default_profile = "draft"
 [[build.profile]]
@@ -328,6 +411,7 @@ timeout_secs = 10
 engine = "xelatex"
 "#;
         let progetto = r#"
+editor_theme = "telchar-slate"
 [build]
 default_profile = "fast"
 [[build.profile]]
@@ -336,6 +420,8 @@ timeout_secs = 5
 "#;
         let (s, avvisi) = Settings::layered(Some(globale), Some(progetto), Some(Path::new("/p")));
         assert!(avvisi.is_empty(), "{avvisi:?}");
+        assert_eq!(s.editor_theme, "telchar-slate");
+        assert_eq!(s.active_theme().id, "telchar-slate");
         assert_eq!(s.build.default_profile, "fast");
         let fast = s.profile("fast").unwrap();
         assert_eq!(fast.timeout_secs, 5); // progetto
@@ -395,6 +481,7 @@ output_dir = "build"
     #[test]
     fn valori_non_validi_producono_avvisi_ma_non_errori() {
         let t = r#"
+editor_theme = "tema-che-non-esiste"
 [build]
 default_profile = "inesistente"
 [[build.profile]]
@@ -404,9 +491,20 @@ engine = "foolatex"
 preset = "draft"
 "#;
         let (s, avvisi) = Settings::layered(None, Some(t), Some(Path::new("/p")));
-        assert_eq!(avvisi.len(), 3, "{avvisi:?}");
+        assert_eq!(avvisi.len(), 4, "{avvisi:?}");
         assert_eq!(s.build.default_profile, "final");
+        assert_eq!(s.editor_theme, EditorTheme::DEFAULT_ID);
         assert_eq!(s.profile("final").unwrap().engine, Engine::PdfLatex);
+    }
+
+    #[test]
+    fn aggiorna_tema_preserva_il_toml_esistente() {
+        let iniziale = "[build]\ndefault_profile = \"draft\"\n";
+        let aggiornato = aggiorna_tema_in_toml(Some(iniziale), "texstudio-dark").unwrap();
+        let (s, avvisi) = Settings::layered(Some(&aggiornato), None, None);
+        assert!(avvisi.is_empty());
+        assert_eq!(s.build.default_profile, "draft");
+        assert_eq!(s.editor_theme, "texstudio-dark");
     }
 
     #[test]

@@ -43,6 +43,22 @@ pub fn carica_template(s: &Settings) -> String {
     }
 }
 
+/// Aggiorna `editor_theme` nel file di configurazione globale `telchar.toml`
+/// preservando le altre impostazioni esistenti, e restituisce il nuovo contenuto TOML.
+pub fn salva_tema_globale(
+    globale_esistente: Option<&str>,
+    theme_id: &str,
+) -> Result<String, String> {
+    let aggiornato = telchar_core::settings::aggiorna_tema_in_toml(globale_esistente, theme_id)
+        .map_err(|e| e.to_string())?;
+    let percorso = percorso_config_globale();
+    if let Some(cartella) = percorso.parent() {
+        std::fs::create_dir_all(cartella).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&percorso, &aggiornato).map_err(|e| e.to_string())?;
+    Ok(aggiornato)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

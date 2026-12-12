@@ -21,6 +21,8 @@ pub enum Message {
     Pdf(PdfEventMsg),
     Lsp(LspEventMsg),
     Layout(crate::ui::layout::LayoutMessage),
+    /// Apre/chiude il pannello laterale "Temi" al passaggio del mouse nel menu "Opzioni".
+    HoverMenuTemi(bool),
 }
 
 #[derive(Debug, Clone)]

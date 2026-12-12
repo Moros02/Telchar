@@ -1,6 +1,106 @@
+use crate::ui::stile;
+use iced::advanced::text::highlighter::{Format, Highlighter};
 use iced::widget::text_editor::{self, Action, Edit};
-use std::ops::Deref;
+use iced::{Color, Font};
+use std::ops::{Deref, Range};
+use telchar_core::EditorTheme;
+use telchar_syntax::highlight::{tokenize_line, HighlightLineState};
 use telchar_syntax::{SyntaxTree, TextEdit, TextPosition};
+
+/// Span evidenziato passato a `iced::widget::TextEditor`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HighlightSpan {
+    pub color: Color,
+}
+
+impl HighlightSpan {
+    pub fn to_format(self) -> Format<Font> {
+        Format {
+            color: Some(self.color),
+            font: None,
+        }
+    }
+}
+
+/// Evidenziatore sintattico LaTeX pilotato dall'[`EditorTheme`] attivo.
+#[derive(Debug)]
+pub struct LatexHighlighter {
+    theme: EditorTheme,
+    current_line: usize,
+    line_states: Vec<HighlightLineState>,
+}
+
+impl Highlighter for LatexHighlighter {
+    type Settings = EditorTheme;
+    type Highlight = HighlightSpan;
+    type Iterator<'a> = std::vec::IntoIter<(Range<usize>, Self::Highlight)>;
+
+    fn new(settings: &Self::Settings) -> Self {
+        Self {
+            theme: settings.clone(),
+            current_line: 0,
+            line_states: Vec::new(),
+        }
+    }
+
+    fn update(&mut self, new_settings: &Self::Settings) {
+        if &self.theme != new_settings {
+            self.theme = new_settings.clone();
+            self.current_line = 0;
+            self.line_states.clear();
+        }
+    }
+
+    fn change_line(&mut self, line: usize) {
+        if line < self.line_states.len() {
+            self.line_states.truncate(line);
+        }
+        self.current_line = line;
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        let idx = self.current_line;
+        let mut state = if idx == 0 {
+            HighlightLineState::default()
+        } else {
+            self.line_states
+                .get(idx - 1)
+                .copied()
+                .unwrap_or_default()
+        };
+
+        let spans = tokenize_line(line, &mut state);
+
+        if idx < self.line_states.len() {
+            self.line_states[idx] = state;
+        } else {
+            while self.line_states.len() < idx {
+                self.line_states.push(HighlightLineState::default());
+            }
+            self.line_states.push(state);
+        }
+        self.current_line = idx + 1;
+
+        let tema = &self.theme;
+        let evidenziati: Vec<(Range<usize>, HighlightSpan)> = spans
+            .into_iter()
+            .map(|span| {
+                (
+                    span.range,
+                    HighlightSpan {
+                        color: stile::colore_token(tema, span.kind),
+                    },
+                )
+            })
+            .collect();
+
+        evidenziati.into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.current_line
+    }
+}
 
 /// Adattatore zero-copy per passare il risultato di `Content::line` (`impl Deref<Target = str>`)
 /// alle API di `telchar_syntax` che richiedono `AsRef<str>`.

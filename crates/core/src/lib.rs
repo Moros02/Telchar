@@ -12,6 +12,7 @@ pub mod profile;
 pub mod project;
 pub mod settings;
 pub mod syntax;
+pub mod theme;
 
 pub use artifacts::BuildArtifacts;
 pub use completion::{filter_candidates, CompletionCandidate, CompletionCategory};
@@ -27,3 +28,4 @@ pub use project::{
 };
 pub use settings::{risolvi_motore, BuildSettings, Settings, SettingsError, SettingsFile, ToolPaths};
 pub use syntax::{CommandArgContext, DocumentZone, SyntaxContext};
+pub use theme::{EditorSurfaceColors, EditorSyntaxColors, EditorTheme, RgbColor, RgbaColor};

@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::cwl::RankedCandidate;
 use telchar_core::{
-    BuildArtifacts, CompletionCandidate, Diagnostic, Engine, OutlineSymbol, Project, Settings,
+    BuildArtifacts, CompletionCandidate, Diagnostic, EditorTheme, Engine, OutlineSymbol, Project,
+    Settings,
     SourceLocation,
 };
 use telchar_lsp::LspClient;
@@ -203,6 +204,7 @@ pub struct Telchar {
     /// Menu contestuale dell'editor aperto in questa posizione.
     pub menu_editor: Option<Point>,
     pub menu_opzioni: bool,
+    pub menu_temi_aperto: bool,
     pub ricerca: RicercaState,
 
     // --- progetto e file system ---
@@ -317,6 +319,7 @@ impl Telchar {
                 editor_cursor: None,
                 menu_editor: None,
                 menu_opzioni: false,
+                menu_temi_aperto: false,
                 ricerca: RicercaState::default(),
 
                 progetto: None,
@@ -429,6 +432,10 @@ impl Telchar {
                 self.layout.update(msg, self.mostra_outline);
                 Task::none()
             }
+            Message::HoverMenuTemi(aperto) => {
+                self.menu_temi_aperto = aperto;
+                Task::none()
+            }
         }
     }
 
@@ -437,7 +444,12 @@ impl Telchar {
         self.menu_editor = None;
         self.menu_pdf = None;
         self.menu_opzioni = false;
+        self.menu_temi_aperto = false;
         self.chiudi_completamento();
+    }
+
+    pub(crate) fn tema_editor(&self) -> EditorTheme {
+        self.impostazioni.active_theme()
     }
 
     /// Percorso da mostrare nel pannello log relativo alla radice di progetto (se possibile).
@@ -590,6 +602,22 @@ impl Telchar {
                 let aperto = self.menu_opzioni;
                 self.chiudi_menu();
                 self.menu_opzioni = !aperto;
+                Task::none()
+            }
+            Command::SelectTheme(id) => {
+                self.impostazioni.editor_theme = id.clone();
+                self.chiudi_menu();
+                let nome_tema = self.tema_editor().name;
+                match settings_io::salva_tema_globale(self.config_globale.as_deref(), &id) {
+                    Ok(nuovo_toml) => {
+                        self.config_globale = Some(nuovo_toml);
+                        self.stato = format!("Tema editor: {nome_tema}");
+                    }
+                    Err(err) => {
+                        self.stato =
+                            format!("Tema editor: {nome_tema} (salvataggio fallito: {err})");
+                    }
+                }
                 Task::none()
             }
             Command::SwitchTab(i) => self.attiva_scheda(i),

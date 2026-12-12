@@ -10,7 +10,7 @@ telchar-pdf = { path = "../pdf" }
 telchar-synctex = { path = "../synctex" }
 telchar-lsp = { path = "../lsp" }
 telchar-syntax = { path = "../syntax" }
-iced = { version = "0.13", features = ["tokio", "highlighter", "image", "lazy"] }
+iced = { version = "0.13", features = ["tokio", "highlighter", "image", "lazy", "advanced"] }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "time", "sync"] }
 notify = "6"
 # Su Linux rfd usa xdg-portal: va abbinato a un runtime. Usiamo tokio (gia' in uso da iced)

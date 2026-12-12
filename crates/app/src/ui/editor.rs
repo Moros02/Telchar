@@ -1,10 +1,11 @@
 use super::completion;
 use super::stile;
-use super::{ricerca, schede};
 use super::toolbar::strato_menu_voci;
+use super::{ricerca, schede};
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::command::Command;
 use crate::editor::metriche;
+use crate::editor::sintassi::LatexHighlighter;
 use iced::keyboard::{key::Named, Key};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
@@ -12,7 +13,7 @@ use iced::widget::text_editor::{Binding, KeyPress, Status};
 use iced::widget::{
     container, mouse_area, responsive, row, scrollable, text, text_editor, Column, Stack,
 };
-use iced::{Color, Element, Fill, Font, Padding};
+use iced::{Element, Fill, Font, Padding};
 
 fn comando(c: Command) -> Option<Binding<Message>> {
     Some(Binding::Custom(Message::Command(c)))
@@ -76,6 +77,7 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
 /// strati sopra l'editor.
 pub fn view(app: &Telchar) -> Element<'_, Message> {
     let completamento_aperto = app.completamento.is_some();
+    let tema_editor = app.tema_editor();
 
     let editor_con_gutter = responsive(move |size| {
         let n_righe = app.contenuto.line_count().max(1);
@@ -87,7 +89,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         let gutter = container(
             text(metriche::testo_gutter(&righe))
                 .font(Font::MONOSPACE)
-                .color(Color::from_rgb(0.48, 0.62, 0.72))
+                .color(stile::rgb_to_color(tema_editor.surface.gutter_foreground)),
         )
         .padding(Padding {
             top: metriche::PADDING_EDITOR,
@@ -97,14 +99,16 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         })
         .width(metriche::larghezza_gutter(n_righe));
 
+        let tema_stile = tema_editor.clone();
+        let tema_highlight = tema_editor.clone();
         let editor = text_editor(&app.contenuto)
             .on_action(|a| Message::Editor(EditorMessage::Action(a)))
             .key_binding(move |premuto| tasto_editor(premuto, completamento_aperto))
             .font(Font::MONOSPACE)
             .padding(metriche::PADDING_EDITOR)
             .wrapping(Wrapping::WordOrGlyph)
-            .style(stile::stile_text_editor)
-            .highlight("tex", iced::highlighter::Theme::SolarizedDark);
+            .style(move |t, s| stile::stile_text_editor(t, s, &tema_stile))
+            .highlight_with::<LatexHighlighter>(tema_highlight, |span, _theme| span.to_format());
 
         let contenuto: Element<'_, Message> = scrollable(
             row![gutter, editor].spacing(metriche::SPAZIO_GUTTER),
