@@ -171,6 +171,8 @@ impl Telchar {
                 Task::none()
             }
             IoMessage::CartellaImportScelta(None) => Task::none(),
+            
+            IoMessage::TemaScelto(path) => self.gestisci_tema_scelto(path),
 
             IoMessage::CartellaExportScelta {
                 cartella: Some(dir),

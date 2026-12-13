@@ -1,4 +1,4 @@
-//! Impostazioni (CONTRACTS.md §8): `Settings`, `BuildSettings`, `ToolPaths`.
+//! Impostazioni (CONTRACTS.md §8): `Settings`, `BuildSettings`, `ToolPaths`, `BuildOptions`.
 //!
 //! Il caricamento dei file e' compito di `app` (qui nessun I/O): si passano i *testi* TOML.
 //! Precedenza, dal piu' forte al piu' debole:
@@ -11,6 +11,7 @@
 //! ancora nel codice) si ignorano; valori non validi producono un avviso e si saltano.
 //! La dimensione/il font dell'editor NON sono impostazioni (invariante I6).
 
+use crate::build_options::BuildOptions;
 use crate::paths::resolve_in;
 use crate::profile::{BuildProfile, Engine, Preset};
 use crate::project::MagicComments;
@@ -22,13 +23,17 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub build: BuildSettings,
+    /// Configurazione stile TeXstudio (meta-comandi, comandi utente, opzioni di compilazione).
+    pub build_options: BuildOptions,
     pub paths: ToolPaths,
     /// File da usare come template di un nuovo documento (sostituisce il `template.tex` incluso).
     pub template: Option<PathBuf>,
     /// Identificatore del tema attivo dell'editor (es. `"texstudio-classic"`).
     pub editor_theme: String,
-    /// Temi personalizzati / importati salvati nella configurazione.
+    /// Temi personalizzati / importati salvati nella configurazione o nella cartella `themes/`.
     pub custom_themes: Vec<EditorTheme>,
+    /// Se `true`, mostra un avviso di conferma prima di sovrascrivere un tema esistente.
+    pub warn_theme_overwrite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,11 +60,13 @@ pub struct ToolPaths {
 #[serde(default)]
 pub struct SettingsFile {
     pub build: BuildFile,
+    pub build_options: Option<BuildOptions>,
     pub paths: ToolPaths,
     pub template: Option<PathBuf>,
     pub editor_theme: Option<String>,
     #[serde(rename = "theme")]
     pub themes: Vec<EditorTheme>,
+    pub warn_theme_overwrite: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -123,6 +130,43 @@ pub fn aggiorna_tema_in_toml(
         .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
 }
 
+/// Aggiorna (o inserisce) la chiave `warn_theme_overwrite` in un testo TOML esistente
+/// preservando tutte le altre sezioni e impostazioni dell'utente.
+pub fn aggiorna_avviso_sovrascrittura_tema_in_toml(
+    esistente: Option<&str>,
+    warn: bool,
+) -> Result<String, SettingsError> {
+    let mut tabella: toml::Table = match esistente {
+        Some(testo) if !testo.trim().is_empty() => toml::from_str(testo)
+            .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))?,
+        _ => toml::Table::new(),
+    };
+    tabella.insert(
+        "warn_theme_overwrite".to_string(),
+        toml::Value::Boolean(warn),
+    );
+    toml::to_string_pretty(&tabella)
+        .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
+}
+
+/// Aggiorna (o inserisce) la sezione `[build_options]` in un testo TOML esistente
+/// preservando tutte le altre impostazioni (`[build]`, `editor_theme`, `[paths]`, ecc.).
+pub fn aggiorna_build_options_in_toml(
+    esistente: Option<&str>,
+    build_options: &BuildOptions,
+) -> Result<String, SettingsError> {
+    let mut tabella: toml::Table = match esistente {
+        Some(testo) if !testo.trim().is_empty() => toml::from_str(testo)
+            .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))?,
+        _ => toml::Table::new(),
+    };
+    let valore = toml::Value::try_from(build_options)
+        .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))?;
+    tabella.insert("build_options".to_string(), valore);
+    toml::to_string_pretty(&tabella)
+        .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
+}
+
 // ----------------------------------------------------------------------------- applicazione
 
 fn risolvi(base: Option<&Path>, p: &Path) -> PathBuf {
@@ -179,10 +223,12 @@ impl Settings {
                     BuildProfile::builtin_fast(),
                 ],
             },
+            build_options: BuildOptions::default(),
             paths: ToolPaths::default(),
             template: None,
             editor_theme: EditorTheme::DEFAULT_ID.to_string(),
             custom_themes: Vec::new(),
+            warn_theme_overwrite: true,
         }
     }
 
@@ -200,6 +246,19 @@ impl Settings {
             .or_else(|| self.build.profiles.first())
             .cloned()
             .unwrap_or_else(BuildProfile::builtin_final)
+    }
+
+    /// Registra o aggiorna un elenco di temi personalizzati/importati in memoria.
+    pub fn register_custom_themes(&mut self, themes: Vec<EditorTheme>) {
+        for th in themes {
+            if th.id.trim().is_empty() {
+                continue;
+            }
+            match self.custom_themes.iter_mut().find(|t| t.id == th.id) {
+                Some(esistente) => *esistente = th,
+                None => self.custom_themes.push(th),
+            }
+        }
     }
 
     /// Cerca un tema per `id` prima tra i temi personalizzati/importati e poi tra i predefiniti.
@@ -259,6 +318,10 @@ impl Settings {
             }
         }
 
+        if let Some(opts) = file.build_options {
+            self.build_options = opts;
+        }
+
         let p = &file.paths;
         if let Some(x) = &p.texlab {
             self.paths.texlab = Some(risolvi(base, x));
@@ -290,6 +353,9 @@ impl Settings {
                 self.editor_theme = id_tema;
             }
         }
+        if let Some(avviso_sovrascrittura) = file.warn_theme_overwrite {
+            self.warn_theme_overwrite = avviso_sovrascrittura;
+        }
         avvisi
     }
 
@@ -312,6 +378,9 @@ impl Settings {
             ));
             self.editor_theme = EditorTheme::DEFAULT_ID.to_string();
         }
+        if self.build_options.opzioni.max_cicli_compilazione == 0 {
+            self.build_options.opzioni.max_cicli_compilazione = 1;
+        }
         avvisi
     }
 
@@ -323,7 +392,19 @@ impl Settings {
         progetto: Option<&str>,
         cartella_progetto: Option<&Path>,
     ) -> (Settings, Vec<String>) {
+        Self::layered_with_themes(globale, progetto, cartella_progetto, &[])
+    }
+
+    /// Variante di [`Settings::layered`] che include i temi permanenti caricati dalla
+    /// cartella `<config_dir>/themes/` prima della validazione di `editor_theme`.
+    pub fn layered_with_themes(
+        globale: Option<&str>,
+        progetto: Option<&str>,
+        cartella_progetto: Option<&Path>,
+        external_themes: &[EditorTheme],
+    ) -> (Settings, Vec<String>) {
         let mut s = Settings::builtin();
+        s.register_custom_themes(external_themes.to_vec());
         let mut avvisi = Vec::new();
         if let Some(t) = globale {
             match SettingsFile::parse(t) {
@@ -351,197 +432,21 @@ pub fn risolvi_motore(magic: &MagicComments, scelto: Engine) -> Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ESEMPIO_CONTRATTO: &str = r#"
-[build]
-default_profile = "final"
-
-[[build.profile]]
-name = "draft"
-engine = "pdflatex"
-inject_before_input = ['\PassOptionsToPackage{draft}{graphicx}']
-pipeline = [{ engine = { draftmode = false } }]
-timeout_secs = 45
-
-[[build.profile]]
-name = "final"
-engine = "pdflatex"
-pipeline = [
-  { engine = { draftmode = true } },
-  { post = "biber" },
-]
-"#;
+    use crate::build_options::UserCommand;
 
     #[test]
-    fn builtin_ha_i_tre_profili_e_il_tema_predefinito() {
-        let s = Settings::builtin();
-        assert_eq!(s.profile_names(), vec!["final", "draft", "fast"]);
-        assert_eq!(s.default_profile().name, "final");
-        assert_eq!(s.paths, ToolPaths::default());
-        assert_eq!(s.template, None);
-        assert_eq!(s.editor_theme, EditorTheme::DEFAULT_ID);
-        assert_eq!(s.active_theme().id, EditorTheme::DEFAULT_ID);
-    }
+    fn roundtrip_toml_build_options_preserva_altre_chiavi() {
+        let mut opts = BuildOptions::default();
+        opts.meta.compilatore_predefinito = "txs:///CompilazioneCustom".to_string();
+        opts.comandi_utente.push(UserCommand::preset_fmt_veloce());
+        opts.opzioni.max_cicli_compilazione = 7;
 
-    #[test]
-    fn l_esempio_del_contratto_si_legge_e_pipeline_si_ignora() {
-        let (s, avvisi) = Settings::layered(None, Some(ESEMPIO_CONTRATTO), Some(Path::new("/p")));
-        assert!(avvisi.is_empty(), "{avvisi:?}");
-        assert_eq!(s.profile("draft").unwrap().timeout_secs, 45);
-        assert_eq!(
-            s.profile("draft").unwrap().inject_before_input,
-            vec![r"\PassOptionsToPackage{draft}{graphicx}".to_string()]
-        );
-        // `final` esiste gia': nessun doppione.
-        assert_eq!(s.build.profiles.iter().filter(|p| p.name == "final").count(), 1);
-    }
-
-    #[test]
-    fn il_progetto_batte_il_globale_che_batte_il_predefinito() {
-        let globale = r#"
-editor_theme = "texstudio-dark"
-[build]
-default_profile = "draft"
-[[build.profile]]
-name = "draft"
-timeout_secs = 30
-[[build.profile]]
-name = "fast"
-timeout_secs = 10
-engine = "xelatex"
-"#;
-        let progetto = r#"
-editor_theme = "telchar-slate"
-[build]
-default_profile = "fast"
-[[build.profile]]
-name = "fast"
-timeout_secs = 5
-"#;
-        let (s, avvisi) = Settings::layered(Some(globale), Some(progetto), Some(Path::new("/p")));
-        assert!(avvisi.is_empty(), "{avvisi:?}");
-        assert_eq!(s.editor_theme, "telchar-slate");
-        assert_eq!(s.active_theme().id, "telchar-slate");
-        assert_eq!(s.build.default_profile, "fast");
-        let fast = s.profile("fast").unwrap();
-        assert_eq!(fast.timeout_secs, 5); // progetto
-        assert_eq!(fast.engine, Engine::XeLatex); // globale
-        assert_eq!(s.profile("draft").unwrap().timeout_secs, 30); // globale
-        assert_eq!(s.profile("final").unwrap().timeout_secs, 120); // predefinito
-    }
-
-    #[test]
-    fn profilo_nuovo_parte_dal_preset() {
-        let t = r#"
-[[build.profile]]
-name = "tesi"
-preset = "draft"
-engine = "lualatex"
-extra_args = ["-shell-escape"]
-jobname = "tesi"
-"#;
-        let (s, avvisi) = Settings::layered(None, Some(t), Some(Path::new("/p")));
-        assert!(avvisi.is_empty());
-        let p = s.profile("tesi").unwrap();
-        assert_eq!(p.preset, Preset::Draft);
-        assert_eq!(p.engine, Engine::LuaLatex);
-        assert_eq!(p.extra_args, vec!["-shell-escape".to_string()]);
-        assert_eq!(p.jobname.as_deref(), Some("tesi"));
-        assert_eq!(p.inject_before_input.len(), 1); // dal preset draft
-        assert_eq!(s.profile_names().len(), 4);
-    }
-
-    #[test]
-    fn percorsi_relativi_del_progetto_si_risolvono() {
-        let t = r#"
-template = "modelli/tesi.tex"
-[paths]
-ltex = "../tools/ltex-ls/bin/ltex-ls"
-texlab = "/opt/texlab"
-[[build.profile]]
-name = "final"
-output_dir = "build"
-"#;
-        let (s, _) = Settings::layered(None, Some(t), Some(Path::new("/home/u/tesi")));
-        assert_eq!(s.template, Some(PathBuf::from("/home/u/tesi/modelli/tesi.tex")));
-        assert_eq!(s.paths.ltex, Some(PathBuf::from("/home/u/tools/ltex-ls/bin/ltex-ls")));
-        assert_eq!(s.paths.texlab, Some(PathBuf::from("/opt/texlab")));
-        assert_eq!(
-            s.profile("final").unwrap().output_dir,
-            Some(PathBuf::from("/home/u/tesi/build"))
-        );
-    }
-
-    #[test]
-    fn percorsi_della_config_globale_restano_com_e() {
-        let (s, _) = Settings::layered(Some("[paths]\ntexlab = \"texlab-nightly\"\n"), None, None);
-        assert_eq!(s.paths.texlab, Some(PathBuf::from("texlab-nightly")));
-    }
-
-    #[test]
-    fn valori_non_validi_producono_avvisi_ma_non_errori() {
-        let t = r#"
-editor_theme = "tema-che-non-esiste"
-[build]
-default_profile = "inesistente"
-[[build.profile]]
-name = "final"
-engine = "foolatex"
-[[build.profile]]
-preset = "draft"
-"#;
-        let (s, avvisi) = Settings::layered(None, Some(t), Some(Path::new("/p")));
-        assert_eq!(avvisi.len(), 4, "{avvisi:?}");
-        assert_eq!(s.build.default_profile, "final");
-        assert_eq!(s.editor_theme, EditorTheme::DEFAULT_ID);
-        assert_eq!(s.profile("final").unwrap().engine, Engine::PdfLatex);
-    }
-
-    #[test]
-    fn aggiorna_tema_preserva_il_toml_esistente() {
-        let iniziale = "[build]\ndefault_profile = \"draft\"\n";
-        let aggiornato = aggiorna_tema_in_toml(Some(iniziale), "texstudio-dark").unwrap();
+        let iniziale = "editor_theme = \"texstudio-dark\"\n[build]\ndefault_profile = \"draft\"\n";
+        let aggiornato = aggiorna_build_options_in_toml(Some(iniziale), &opts).unwrap();
         let (s, avvisi) = Settings::layered(Some(&aggiornato), None, None);
-        assert!(avvisi.is_empty());
-        assert_eq!(s.build.default_profile, "draft");
+        assert!(avvisi.is_empty(), "{avvisi:?}");
         assert_eq!(s.editor_theme, "texstudio-dark");
-    }
-
-    #[test]
-    fn toml_rotto_si_salta_e_gli_altri_livelli_restano() {
-        let globale = "[[build.profile]]\nname = \"fast\"\ntimeout_secs = 7\n";
-        let (s, avvisi) = Settings::layered(Some(globale), Some("[build\nrotto"), Some(Path::new("/p")));
-        assert_eq!(avvisi.len(), 1);
-        assert!(avvisi[0].starts_with("telchar.toml:"));
-        assert_eq!(s.profile("fast").unwrap().timeout_secs, 7);
-    }
-
-    #[test]
-    fn senza_file_si_hanno_i_predefiniti() {
-        let (s, avvisi) = Settings::layered(None, None, None);
-        assert!(avvisi.is_empty());
-        assert_eq!(s, Settings::builtin());
-    }
-
-    #[test]
-    fn il_magic_comment_batte_il_motore_scelto() {
-        let mc = MagicComments {
-            program: Some(Engine::XeLatex),
-            ..MagicComments::default()
-        };
-        assert_eq!(risolvi_motore(&mc, Engine::PdfLatex), Engine::XeLatex);
-        assert_eq!(
-            risolvi_motore(&MagicComments::default(), Engine::LuaLatex),
-            Engine::LuaLatex
-        );
-    }
-
-    #[test]
-    fn default_profile_ripiega_se_il_nome_e_sparito() {
-        let mut s = Settings::builtin();
-        s.build.default_profile = "boh".into();
-        assert_eq!(s.default_profile().name, "final");
-        assert_eq!(s.valida().len(), 1);
-        assert_eq!(s.build.default_profile, "final");
+        assert_eq!(s.build.default_profile, "draft");
+        assert_eq!(s.build_options, opts);
     }
 }

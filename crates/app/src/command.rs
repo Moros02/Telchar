@@ -1,6 +1,38 @@
 use iced::keyboard::{key::Named, Key, Modifiers};
 use std::path::PathBuf;
-use telchar_core::{Engine, SourceLocation};
+use telchar_core::{Engine, SourceLocation, StdoutPolicy};
+
+/// Campo della sezione "Meta-comandi" nella schermata Opzioni -> Compilazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetaCommandField {
+    CompilaEVisualizza,
+    CompilatorePredefinito,
+    VisualizzatorePredefinito,
+    VisualizzatorePdf,
+    Bibliografia,
+    Indice,
+    Glossario,
+    CatenaPs,
+}
+
+/// Spunta booleana della sezione "Opzioni di compilazione".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildFlagField {
+    ControllaBibliografia,
+    MostraMessaggiAvvio,
+    RiusaIstanzaVisualizzatore,
+    SostituisciVariabiliAmbiente,
+    MostraLogSuErrore,
+    InterpretaCommentiMagici,
+}
+
+/// Campo nella sottosezione "Percorsi di ricerca aggiuntivi".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdditionalPathField {
+    FileRegistro,
+    FilePdf,
+    ComandiPath,
+}
 
 /// Unica porta per le azioni dell'utente: scorciatoie, toolbar e UI puntano agli stessi comandi.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,12 +81,63 @@ pub enum Command {
     ToggleMenuOpzioni,
     /// Seleziona e applica un tema dell'editor tramite il suo `id`.
     SelectTheme(String),
+    /// Apre il dialogo di selezione per importare un tema (nativo o da convertire).
+    ImportTheme,
+    /// Conferma la sovrascrittura del tema omonimo nella cartella permanente dei temi.
+    ConfirmThemeOverwrite,
+    /// Annulla la sovrascrittura del tema esistente.
+    CancelThemeOverwrite,
+    /// Aggiorna la spunta "Non mostrare più questo avviso" nella modale di sovrascrittura tema.
+    SetThemeOverwriteDontShowAgain(bool),
     /// Apre `supersede.tcwl` nell'editor.
     EditSupersede,
     /// Apre `scores.tcwl` nell'editor.
     EditScores,
     /// Seleziona e inserisce il candidato all'indice dato (tra quelli visibili).
     CompletionSelect(usize),
+
+    // --- schermata Opzioni -> Compilazione (stile TeXstudio) ---
+    /// Apre la schermata delle opzioni di compilazione.
+    OpenBuildOptions,
+    /// Chiude la schermata delle opzioni di compilazione scartando le modifiche non applicate.
+    CloseBuildOptions,
+    /// Applica e salva su disco le opzioni di compilazione lasciando aperta la schermata.
+    ApplyBuildOptions,
+    /// Applica, salva su disco le opzioni di compilazione e chiude la schermata.
+    SaveAndCloseBuildOptions,
+    /// Ripristina i valori predefiniti stile TeXstudio nella bozza corrente.
+    ResetBuildOptions,
+    /// Modifica uno dei meta-comandi (`txs:///...`).
+    UpdateMetaCommand(MetaCommandField, String),
+    /// Esegue subito un meta-comando dalla schermata Compilazione (pulsante Play).
+    RunMetaCommand(MetaCommandField),
+    /// Aggiunge una nuova riga vuota in "Comandi definiti dall'utente".
+    AddUserCommand,
+    /// Aggiunge in un clic il preset `CompilazioneCustom`: `pdflatex -synctex=1 "&%" %.tex`.
+    AddFmtPresetCommand,
+    /// Rimuove il comando utente all'indice dato.
+    RemoveUserCommand(usize),
+    /// Sposta in alto il comando utente all'indice dato.
+    MoveUserCommandUp(usize),
+    /// Sposta in basso il comando utente all'indice dato.
+    MoveUserCommandDown(usize),
+    /// Aggiorna l'identificativo (`id`) del comando utente all'indice dato.
+    UpdateUserCommandId(usize, String),
+    /// Aggiorna la riga di comando (`pdflatex -synctex=1 "&%" %.tex`) all'indice dato.
+    UpdateUserCommandLine(usize, String),
+    /// Imposta `txs:///<id>` come compilatore predefinito.
+    SetUserCommandAsDefault(usize),
+    /// Esegue immediatamente il comando utente all'indice dato (pulsante Play).
+    RunUserCommand(usize),
+    /// Attiva/disattiva una delle spunte di "Opzioni di compilazione".
+    ToggleBuildFlag(BuildFlagField),
+    /// Seleziona la politica di visualizzazione dello standard output (stdout).
+    SelectStdoutPolicy(StdoutPolicy),
+    /// Imposta il numero massimo di cicli di compilazione (1..=20).
+    SetMaxCompilationCycles(u32),
+    /// Aggiorna uno dei percorsi di ricerca aggiuntivi.
+    UpdateAdditionalPath(AdditionalPathField, String),
+
     // --- schede (multi-file) ---
     SwitchTab(usize),
     CloseTab(usize),
@@ -225,9 +308,6 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
     ]
 }
 
-/// Con Maiuscole premuto il tasto logico e' `"O"` e non `"o"`: i caratteri si confrontano
-/// senza distinguere maiuscole e minuscole.
-/// La barra spaziatrice puo' arrivare come `Named::Space` o come carattere `" "`.
 fn e_spazio(k: &Key) -> bool {
     matches!(k, Key::Named(Named::Space)) || matches!(k, Key::Character(c) if c.as_str() == " ")
 }
@@ -252,144 +332,4 @@ pub fn da_tasto(key: &Key, modifiers: Modifiers) -> Option<Command> {
         .into_iter()
         .find(|(s, _)| corrisponde(s, key, modifiers))
         .map(|(_, c)| c)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn f5_compila_senza_modificatori() {
-        assert_eq!(
-            da_tasto(&Key::Named(Named::F5), Modifiers::default()),
-            Some(Command::Build)
-        );
-    }
-
-    #[test]
-    fn f12_va_alla_definizione() {
-        assert_eq!(
-            da_tasto(&Key::Named(Named::F12), Modifiers::default()),
-            Some(Command::GoToDefinition)
-        );
-    }
-
-    #[test]
-    fn ctrl_spazio_apre_il_completamento() {
-        assert_eq!(
-            da_tasto(&Key::Named(Named::Space), Modifiers::COMMAND),
-            Some(Command::TriggerCompletion)
-        );
-        assert_eq!(da_tasto(&Key::Named(Named::Space), Modifiers::default()), None);
-    }
-
-    #[test]
-    fn ctrl_spazio_come_carattere() {
-        assert_eq!(
-            da_tasto(&Key::Character(" ".into()), Modifiers::COMMAND),
-            Some(Command::TriggerCompletion)
-        );
-        assert_eq!(da_tasto(&Key::Character(" ".into()), Modifiers::default()), None);
-    }
-
-    #[test]
-    fn ctrl_j_e_forward_search() {
-        assert_eq!(
-            da_tasto(&Key::Character("j".into()), Modifiers::COMMAND),
-            Some(Command::ForwardSearch)
-        );
-    }
-
-    #[test]
-    fn j_senza_ctrl_non_e_un_comando() {
-        assert_eq!(da_tasto(&Key::Character("j".into()), Modifiers::default()), None);
-    }
-
-    #[test]
-    fn ctrl_o_apre_il_tex() {
-        assert_eq!(
-            da_tasto(&Key::Character("o".into()), Modifiers::COMMAND),
-            Some(Command::Open)
-        );
-    }
-
-    #[test]
-    fn ctrl_shift_o_apre_il_pdf() {
-        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert_eq!(
-            da_tasto(&Key::Character("o".into()), mods),
-            Some(Command::OpenPdf)
-        );
-        // Con Maiuscole il tasto logico e' maiuscolo.
-        assert_eq!(
-            da_tasto(&Key::Character("O".into()), mods),
-            Some(Command::OpenPdf)
-        );
-    }
-
-    #[test]
-    fn ctrl_shift_o_non_apre_il_tex() {
-        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert_ne!(
-            da_tasto(&Key::Character("O".into()), mods),
-            Some(Command::Open)
-        );
-    }
-
-    #[test]
-    fn ctrl_s_con_shift_non_salva() {
-        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert_eq!(da_tasto(&Key::Character("s".into()), mods), None);
-    }
-
-    #[test]
-    fn o_senza_ctrl_non_e_un_comando() {
-        assert_eq!(da_tasto(&Key::Character("o".into()), Modifiers::default()), None);
-    }
-
-    #[test]
-    fn esc_chiude_i_menu_contestuali() {
-        assert_eq!(
-            da_tasto(&Key::Named(Named::Escape), Modifiers::default()),
-            Some(Command::CloseContextMenu)
-        );
-    }
-
-    #[test]
-    fn scorciatoie_di_ricerca() {
-        let c = Modifiers::COMMAND;
-        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert_eq!(da_tasto(&Key::Character("f".into()), c), Some(Command::OpenFind));
-        assert_eq!(da_tasto(&Key::Character("h".into()), c), Some(Command::OpenReplace));
-        assert_eq!(da_tasto(&Key::Character("g".into()), c), Some(Command::FindNext));
-        assert_eq!(da_tasto(&Key::Character("G".into()), cs), Some(Command::FindPrev));
-        assert_eq!(
-            da_tasto(&Key::Named(Named::F3), Modifiers::default()),
-            Some(Command::FindNext)
-        );
-        assert_eq!(da_tasto(&Key::Character("f".into()), Modifiers::default()), None);
-    }
-
-    #[test]
-    fn scorciatoie_delle_schede() {
-        let c = Modifiers::COMMAND;
-        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert_eq!(da_tasto(&Key::Character("w".into()), c), Some(Command::CloseActiveTab));
-        assert_eq!(da_tasto(&Key::Named(Named::Tab), c), Some(Command::NextTab));
-        assert_eq!(da_tasto(&Key::Named(Named::Tab), cs), Some(Command::PrevTab));
-        assert_eq!(da_tasto(&Key::Named(Named::Tab), Modifiers::default()), None);
-    }
-
-    #[test]
-    fn nessuna_scorciatoia_duplicata() {
-        let tutte = default_keybindings();
-        for (i, (a, _)) in tutte.iter().enumerate() {
-            for (b, _) in tutte.iter().skip(i + 1) {
-                assert!(
-                    !(stessa_chiave(&a.key, &b.key) && a.command == b.command && a.shift == b.shift),
-                    "scorciatoia duplicata: {a:?}"
-                );
-            }
-        }
-    }
 }

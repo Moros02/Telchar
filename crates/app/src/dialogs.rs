@@ -70,3 +70,16 @@ pub async fn scegli_nuovo_tcwl(cartella_utente: PathBuf) -> Option<PathBuf> {
         path
     })
 }
+
+/// Dialogo per selezionare un file tema da importare (Telchar `.toml`/`.ttheme` o VS Code `.json`/`.jsonc`).
+pub async fn scegli_tema_da_importare() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .add_filter(
+            "Temi Telchar / VS Code",
+            &["toml", "ttheme", "json", "jsonc"],
+        )
+        .add_filter("Tutti i file", &["*"])
+        .pick_file()
+        .await
+        .map(|h| h.path().to_path_buf())
+}

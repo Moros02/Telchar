@@ -1,3 +1,4 @@
+pub mod compilazione;
 mod completion;
 mod editor;
 pub mod layout;
@@ -90,19 +91,29 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         .height(Fill)
         .into();
 
+        let mut strati: Vec<Element<'_, Message>> = vec![base];
+
+        if let Some(comp) = &app.finestra_compilazione {
+            strati.push(compilazione::view(app, comp));
+        }
+
+        if let Some(avviso) = &app.avviso_sovrascrittura_tema {
+            strati.push(toolbar::modale_sovrascrittura_tema(avviso));
+        }
+
         if app.menu_opzioni {
-            Stack::with_children(vec![
-                base,
-                toolbar::menu_opzioni_classico(
-                    app.cwl.lock_scores,
-                    app.menu_temi_aperto,
-                    &app.impostazioni.available_themes(),
-                    &app.impostazioni.editor_theme,
-                ),
-            ])
-            .into()
+            strati.push(toolbar::menu_opzioni_classico(
+                app.cwl.lock_scores,
+                app.menu_temi_aperto,
+                &app.impostazioni.available_themes(),
+                &app.impostazioni.editor_theme,
+            ));
+        }
+
+        if strati.len() == 1 {
+            strati.pop().unwrap()
         } else {
-            base
+            Stack::with_children(strati).into()
         }
     })
     .into()

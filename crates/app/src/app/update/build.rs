@@ -7,14 +7,15 @@ use iced::futures::stream::{self, Stream};
 use iced::Task;
 use std::path::PathBuf;
 use telchar_build::{
-    start, BuildEvent, BuildHandle, BuildId, BuildRequest, CompileError, CompileOutput,
-    EventReceiver,
+    BuildEvent, BuildId, CompileError, CompileOutput, EventReceiver,
 };
 use telchar_core::{
-    parse_magic_comments, resolve_files, risolvi_motore, risolvi_radice, BuildProfile,
+    parse_magic_comments, resolve_files, risolvi_catena, risolvi_radice, CommandContext,
+    ResolvedStep,
 };
 use telchar_lsp::LspRequest;
 
+#[allow(dead_code)]
 fn flusso_eventi(rx: EventReceiver) -> impl Stream<Item = BuildEvent> {
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) })
 }
@@ -116,7 +117,7 @@ impl Telchar {
 
     fn avvia_esecuzione(&mut self, id: BuildId, path: PathBuf) -> Task<Message> {
         let testo = self.contenuto.text();
-        let magic = parse_magic_comments(&testo);
+        let _magic = parse_magic_comments(&testo);
         // Un file incluso (magic root, oppure senza `\documentclass` con un progetto aperto) si
         // compila sempre dalla radice del progetto. Percorso assoluto e normalizzato.
         let root = risolvi_radice(
@@ -124,44 +125,43 @@ impl Telchar {
             &testo,
             self.progetto.as_ref().map(|p| p.root.as_path()),
         );
-        // Precedenza: magic comment > motore scelto (profilo o toolbar).
-        let motore = risolvi_motore(&magic, self.motore);
-        let profile = self
-            .impostazioni
-            .profile(&self.profilo)
-            .cloned()
-            .unwrap_or_else(BuildProfile::builtin_final)
-            .with_engine(motore);
+
         // Primo progetto (buffer senza nome appena salvato): la radice diventa il progetto.
         let task_progetto = if self.progetto.is_none() {
             self.imposta_progetto(root.clone())
         } else {
             Task::none()
         };
-        let impronta_precedente = self
-            .impronta_bib
-            .as_ref()
-            .filter(|(r, _)| *r == root)
-            .map(|(_, i)| i.clone());
 
-        self.radice_build = Some(root.clone());
+        let ctx = CommandContext::new(&root);
+        let passi = match risolvi_catena(
+            &self.impostazioni.build_options.meta.compila_e_visualizza,
+            &self.impostazioni.build_options,
+            &ctx,
+        ) {
+            Ok(passi) => passi,
+            Err(e) => {
+                self.scheduler.termina(id);
+                self.stato = format!("Errore catena di compilazione: {e:?}");
+                self.imposta_log(&format!("Errore risoluzione catena: {e:?}"));
+                return task_progetto;
+            }
+        };
+
+        let dir_lavoro = root
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let pdf_atteso = root.with_extension("pdf");
+
+        self.radice_build = Some(root);
         self.stato = "Compilazione in corso...".into();
         self.imposta_log("Esecuzione build...");
 
-        let BuildHandle {
-            events, canceller, ..
-        } = start(BuildRequest {
-            id,
-            root,
-            profile,
-            impronta_precedente,
-        });
-        self.canceller = Some(canceller);
-
         Task::batch([
             task_progetto,
-            Task::run(flusso_eventi(events), |evento| {
-                Message::Build(BuildEventMsg::Evento(evento))
+            Task::perform(esegui_catena(passi, dir_lavoro, pdf_atteso), move |result| {
+                Message::Build(BuildEventMsg::Evento(BuildEvent::Finished { id, result }))
             }),
         ])
     }
@@ -260,4 +260,62 @@ impl Telchar {
             task
         }
     }
+}
+
+async fn esegui_catena(
+    passi: Vec<ResolvedStep>,
+    dir_lavoro: PathBuf,
+    pdf_atteso: PathBuf,
+) -> Result<CompileOutput, CompileError> {
+    let mut log_totale = String::new();
+    let mut passate = 0;
+
+    for passo in passi {
+        if let ResolvedStep::External { program, args, .. } = passo {
+            passate += 1;
+            let output = tokio::process::Command::new(&program)
+                .args(&args)
+                .current_dir(&dir_lavoro)
+                .output()
+                .await
+                .map_err(|e| CompileError {
+                    exit_code: None,
+                    log_output: format!("{log_totale}\nImpossibile avviare `{program}`: {e}"),
+                    diagnostics: Vec::new(),
+                })?;
+
+            log_totale.push_str(&String::from_utf8_lossy(&output.stdout));
+            if !output.stderr.is_empty() {
+                log_totale.push_str(&String::from_utf8_lossy(&output.stderr));
+            }
+
+            if !output.status.success() {
+                return Err(CompileError {
+                    exit_code: output.status.code(),
+                    log_output: log_totale,
+                    diagnostics: Vec::new(),
+                });
+            }
+        }
+    }
+    let synctex_atteso = pdf_atteso.with_extension("synctex.gz");
+    let log_atteso = pdf_atteso.with_extension("log");
+    let aux_atteso = pdf_atteso.with_extension("aux");
+    let bbl_atteso = pdf_atteso.with_extension("bbl");
+    let bcf_atteso = pdf_atteso.with_extension("bcf");
+
+    Ok(CompileOutput {
+        artifacts: telchar_build::BuildArtifacts {
+            pdf: pdf_atteso,
+            synctex: synctex_atteso,
+            log: log_atteso,
+            aux: aux_atteso,
+            bbl: bbl_atteso,
+            bcf: bcf_atteso,
+        },
+        passate,
+        log_output: log_totale,
+        diagnostics: Vec::new(),
+        impronta: None,
+    })
 }

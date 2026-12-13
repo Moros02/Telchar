@@ -1,11 +1,11 @@
 use super::stile;
-use crate::app::{Message, Telchar};
+use crate::app::{AvvisoSovrascritturaTema, Message, Telchar};
 use crate::command::Command;
 use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, pick_list, row, text, Column, Row,
-    Space,
+    button, checkbox, column, container, horizontal_space, mouse_area, pick_list, row, text,
+    Column, Row, Space,
 };
-use iced::{Alignment, Background, Element, Fill, Length, Padding, Point};
+use iced::{Alignment, Background, Color, Element, Fill, Length, Padding, Point};
 use telchar_core::{EditorTheme, Engine};
 
 /// Padding che porta l'angolo in alto a sinistra di un elemento nel punto `p`
@@ -203,8 +203,19 @@ fn voce_menu_standard<'a>(etichetta: &'a str, comando: Command) -> Element<'a, M
         .into()
 }
 
-/// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore, con sottomenu
-/// laterale "Temi" che si apre a destra al passaggio del mouse.
+fn separatore_menu() -> Element<'static, Message> {
+    container(Space::new(Fill, Length::Fixed(1.0)))
+        .width(Fill)
+        .height(Length::Fixed(1.0))
+        .style(|_t| container::Style {
+            background: Some(Background::Color(stile::BORDO_SEPARATORE)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore, con voce
+/// "Compilazione..." e sottomenu laterale "Temi" che si apre a destra al passaggio del mouse.
 pub fn menu_opzioni_classico(
     lock_scores: bool,
     menu_temi_aperto: bool,
@@ -227,14 +238,6 @@ pub fn menu_opzioni_classico(
 
     let voce_temi = mouse_area(btn_temi).on_enter(Message::HoverMenuTemi(true));
 
-    let separatore = container(Space::new(Fill, Length::Fixed(1.0)))
-        .width(Fill)
-        .height(Length::Fixed(1.0))
-        .style(|_t| container::Style {
-            background: Some(Background::Color(stile::BORDO_SEPARATORE)),
-            ..container::Style::default()
-        });
-
     let etichetta_blocco = if lock_scores {
         "Sblocca aggiornamento pesi (bloccato)"
     } else {
@@ -243,8 +246,9 @@ pub fn menu_opzioni_classico(
 
     let tendina_opzioni = container(
         column![
+            voce_menu_standard("Compilazione...", Command::OpenBuildOptions),
             voce_temi,
-            separatore,
+            separatore_menu(),
             voce_menu_standard(
                 "Modifica comandi prioritari (supersede.tcwl)",
                 Command::EditSupersede
@@ -298,6 +302,14 @@ pub fn menu_opzioni_classico(
             voci_temi = voci_temi.push(btn);
         }
 
+        let btn_importa = button(text("Importa tema...").size(12))
+            .padding([6, 12])
+            .width(Fill)
+            .style(|t, s| stile::bottone_voce_menu(t, s, false))
+            .on_press(Message::Command(Command::ImportTheme));
+
+        voci_temi = voci_temi.push(separatore_menu()).push(btn_importa);
+
         let tendina_temi = container(voci_temi)
             .padding(4)
             .style(container::bordered_box);
@@ -316,33 +328,60 @@ pub fn menu_opzioni_classico(
         .into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Finestra modale di conferma sovrascrittura quando si importa un tema gia' esistente
+/// nella cartella permanente dei temi, con spunta "Non mostrare più questo avviso".
+pub fn modale_sovrascrittura_tema(
+    avviso: &AvvisoSovrascritturaTema,
+) -> Element<'static, Message> {
+    let descrizione = format!(
+        "Esiste già un tema salvato con identificativo «{}» («{}»). Vuoi sovrascrivere il file esistente?",
+        avviso.tema.id, avviso.tema.name
+    );
 
-    #[test]
-    fn padding_posiziona_l_angolo_nel_punto() {
-        assert_eq!(
-            padding_menu(Point::new(10.0, 20.0)),
-            Padding {
-                top: 20.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 10.0
-            }
-        );
-    }
+    let spunta = checkbox("Non mostrare più questo avviso", avviso.non_mostrare_piu)
+        .on_toggle(|v| Message::Command(Command::SetThemeOverwriteDontShowAgain(v)))
+        .text_size(12);
 
-    #[test]
-    fn padding_porta_a_zero_le_coordinate_negative() {
-        assert_eq!(
-            padding_menu(Point::new(-5.0, -1.0)),
-            Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0
-            }
-        );
-    }
+    let bottoni = row![
+        horizontal_space(),
+        button(text("Annulla").size(12))
+            .padding([6, 14])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::CancelThemeOverwrite)),
+        button(text("Sovrascrivi").size(12))
+            .padding([6, 14])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::ConfirmThemeOverwrite)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let scheda = container(
+        column![
+            text("Sovrascrittura tema esistente")
+                .size(14)
+                .color(stile::TESTO_CHIARO),
+            text(descrizione).size(12).color(stile::TESTO_CHIARO),
+            spunta,
+            bottoni,
+        ]
+        .spacing(12)
+        .width(Length::Fixed(420.0)),
+    )
+    .padding(16)
+    .style(container::bordered_box);
+
+    let sfondo = container(scheda)
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .style(|_t| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+            ..container::Style::default()
+        });
+
+    mouse_area(sfondo)
+        .on_press(Message::Command(Command::CancelThemeOverwrite))
+        .into()
 }

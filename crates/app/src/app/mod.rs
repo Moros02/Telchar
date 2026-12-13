@@ -13,7 +13,9 @@ pub enum ServerId {
     Ltex,
 }
 
-use crate::command::{self, Command};
+use crate::command::{
+    self, AdditionalPathField, BuildFlagField, Command, MetaCommandField,
+};
 use crate::editor::cwl::CwlState;
 use crate::fs_logic::RegistroFs;
 use crate::settings_io;
@@ -27,10 +29,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::cwl::RankedCandidate;
+use telchar_core::theme_import::{import_all_and_normalize, ThemeImportKind};
 use telchar_core::{
-    BuildArtifacts, CompletionCandidate, Diagnostic, EditorTheme, Engine, OutlineSymbol, Project,
-    Settings,
-    SourceLocation,
+    risolvi_catena, risolvi_comando_utente, BuildArtifacts, BuildOptions, CommandContext,
+    CompletionCandidate, Diagnostic, EditorTheme, Engine, OutlineSymbol, Project, ResolvedStep,
+    Settings, SourceLocation, UserCommand,
 };
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
@@ -75,6 +78,23 @@ pub struct MenuPdf {
     pub pannello: Point,
     /// Dove si e' cliccato (coordinate nel contenuto dello scrollable), per la ricerca inversa.
     pub contenuto: Point,
+}
+
+/// Stato della modale di conferma quando si importa un tema con `id` gia' presente nella
+/// cartella permanente `themes/`.
+#[derive(Debug, Clone)]
+pub struct AvvisoSovrascritturaTema {
+    pub tema: EditorTheme,
+    pub toml_normalizzato: String,
+    pub convertito: bool,
+    pub non_mostrare_piu: bool,
+}
+
+/// Stato della schermata modale "Opzioni -> Compilazione" (stile TeXstudio).
+#[derive(Debug, Clone)]
+pub struct FinestraCompilazioneState {
+    pub bozza: BuildOptions,
+    pub modificata: bool,
 }
 
 /// Scheda parcheggiata in background (`schede[scheda_attiva]` e' sempre un segnaposto).
@@ -205,6 +225,8 @@ pub struct Telchar {
     pub menu_editor: Option<Point>,
     pub menu_opzioni: bool,
     pub menu_temi_aperto: bool,
+    pub avviso_sovrascrittura_tema: Option<AvvisoSovrascritturaTema>,
+    pub finestra_compilazione: Option<FinestraCompilazioneState>,
     pub ricerca: RicercaState,
 
     // --- progetto e file system ---
@@ -294,7 +316,10 @@ impl Telchar {
         let cwl = CwlState::load();
         let profilo_def = impostazioni.default_profile();
         let profilo = profilo_def.name;
-        let motore = profilo_def.engine;
+        let motore = impostazioni
+            .build_options
+            .motore_dedotto()
+            .unwrap_or(profilo_def.engine);
         let (lsp, task_lsp) = Self::avvia_lsp();
         (
             Self {
@@ -320,6 +345,8 @@ impl Telchar {
                 menu_editor: None,
                 menu_opzioni: false,
                 menu_temi_aperto: false,
+                avviso_sovrascrittura_tema: None,
+                finestra_compilazione: None,
                 ricerca: RicercaState::default(),
 
                 progetto: None,
@@ -452,6 +479,101 @@ impl Telchar {
         self.impostazioni.active_theme()
     }
 
+    /// Gestisce il file scelto dal dialogo "Importa tema..." (Layer 1 -> Layer 2 -> Layer 3).
+    pub(crate) fn gestisci_tema_scelto(&mut self, path: Option<PathBuf>) -> Task<Message> {
+        let Some(sorgente) = path else {
+            return Task::none();
+        };
+
+        let contenuto = match std::fs::read_to_string(&sorgente) {
+            Ok(testo) => testo,
+            Err(err) => {
+                self.stato = format!("Impossibile leggere il file tema: {err}");
+                return Task::none();
+            }
+        };
+
+        let fallback_stem = sorgente
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("tema-importato");
+
+        let importati = match import_all_and_normalize(&contenuto, fallback_stem) {
+            Ok(res) => res,
+            Err(err) => {
+                self.stato = format!("{err}");
+                return Task::none();
+            }
+        };
+
+        if importati.len() == 1 {
+            let importato = importati.into_iter().next().unwrap();
+            let convertito = importato.kind == ThemeImportKind::Converted;
+            let destinazione = settings_io::percorso_tema_permanente(&importato.theme.id);
+
+            if destinazione.exists() && self.impostazioni.warn_theme_overwrite {
+                self.avviso_sovrascrittura_tema = Some(AvvisoSovrascritturaTema {
+                    tema: importato.theme,
+                    toml_normalizzato: importato.canonical_toml,
+                    convertito,
+                    non_mostrare_piu: false,
+                });
+                return Task::none();
+            }
+
+            self.completa_importazione_tema(importato.theme, &importato.canonical_toml, convertito);
+            return Task::none();
+        }
+
+        let mut importati_ok = 0usize;
+        for importato in importati {
+            let convertito = importato.kind == ThemeImportKind::Converted;
+            let destinazione = settings_io::percorso_tema_permanente(&importato.theme.id);
+            if destinazione.exists()
+                && self.impostazioni.warn_theme_overwrite
+                && self.avviso_sovrascrittura_tema.is_none()
+            {
+                self.avviso_sovrascrittura_tema = Some(AvvisoSovrascritturaTema {
+                    tema: importato.theme,
+                    toml_normalizzato: importato.canonical_toml,
+                    convertito,
+                    non_mostrare_piu: false,
+                });
+                continue;
+            }
+            self.completa_importazione_tema(importato.theme, &importato.canonical_toml, convertito);
+            importati_ok += 1;
+        }
+        if importati_ok > 0 {
+            self.stato = format!("Importati {importati_ok} temi");
+        }
+        Task::none()
+    }
+
+    /// Salva il tema gia' normalizzato nella cartella permanente `themes/` e lo registra
+    /// nell'elenco dei temi disponibili senza modificare il tema attualmente attivo.
+    fn completa_importazione_tema(
+        &mut self,
+        tema: EditorTheme,
+        canonical_toml: &str,
+        convertito: bool,
+    ) {
+        match settings_io::salva_tema_permanente(&tema.id, canonical_toml) {
+            Ok(_) => {
+                let nome = tema.name.clone();
+                self.impostazioni.register_custom_themes(vec![tema]);
+                self.stato = if convertito {
+                    format!("Tema «{nome}» convertito e importato")
+                } else {
+                    format!("Tema «{nome}» importato")
+                };
+            }
+            Err(err) => {
+                self.stato = format!("Salvataggio tema fallito: {err}");
+            }
+        }
+    }
+
     /// Percorso da mostrare nel pannello log relativo alla radice di progetto (se possibile).
     pub(crate) fn percorso_relativo(&self, file: impl AsRef<Path>) -> String {
         let p = file.as_ref();
@@ -492,6 +614,71 @@ impl Telchar {
         self.apri_in_scheda(path, testo)
     }
 
+    fn applica_opzioni_compilazione(&mut self, bozza: BuildOptions, chiudi: bool) {
+        self.impostazioni.build_options = bozza;
+        if let Some(eng) = self.impostazioni.build_options.motore_dedotto() {
+            self.motore = eng;
+        }
+        match settings_io::salva_build_options_globale(
+            self.config_globale.as_deref(),
+            &self.impostazioni.build_options,
+        ) {
+            Ok(nuovo_toml) => {
+                self.config_globale = Some(nuovo_toml);
+                self.stato = "Opzioni di compilazione salvate".into();
+            }
+            Err(err) => {
+                self.stato = format!("Salvataggio opzioni compilazione fallito: {err}");
+            }
+        }
+        if chiudi {
+            self.finestra_compilazione = None;
+        } else if let Some(state) = &mut self.finestra_compilazione {
+            state.modificata = false;
+        }
+    }
+
+    fn esegui_passi_risolti(
+        &mut self,
+        passi: Vec<ResolvedStep>,
+        opzioni_attive: BuildOptions,
+    ) -> Task<Message> {
+        self.impostazioni.build_options = opzioni_attive;
+        if let Some(eng) = self.impostazioni.build_options.motore_dedotto() {
+            self.motore = eng;
+        }
+        let mut righe_log = vec!["=== Esecuzione comando di compilazione ===".to_string()];
+        let mut primo_comando = None;
+        for passo in passi {
+            match passo {
+                ResolvedStep::External {
+                    program,
+                    args,
+                    raw_expanded,
+                    ..
+                } => {
+                    if primo_comando.is_none() {
+                        primo_comando = Some(raw_expanded.clone());
+                    }
+                    righe_log.push(format!("$ {program} {}", args.join(" ")));
+                }
+                ResolvedStep::InternalPdfView { embedded } => {
+                    righe_log.push(if embedded {
+                        "-> Visualizzatore PDF interno (embedded)".to_string()
+                    } else {
+                        "-> Visualizzatore PDF interno".to_string()
+                    });
+                }
+            }
+        }
+        self.log_content = text_editor::Content::with_text(&righe_log.join("\n"));
+        if let Some(cmd_str) = primo_comando {
+            self.stato = format!("Esecuzione: {cmd_str}");
+        }
+        self.finestra_compilazione = None;
+        self.avvia_build()
+    }
+
     fn update_command(&mut self, comando: Command) -> Task<Message> {
         match comando {
             Command::Open => self.apri_file(),
@@ -521,6 +708,14 @@ impl Telchar {
             Command::PdfZoomIn => self.zoom_in(),
             Command::PdfZoomOut => self.zoom_out(),
             Command::CloseContextMenu => {
+                if self.finestra_compilazione.take().is_some() {
+                    self.stato = "Modifiche compilazione annullate".into();
+                    return Task::none();
+                }
+                if self.avviso_sovrascrittura_tema.take().is_some() {
+                    self.stato = "Importazione tema annullata".into();
+                    return Task::none();
+                }
                 let aveva_menu = self.menu_editor.is_some()
                     || self.menu_pdf.is_some()
                     || self.menu_opzioni
@@ -604,6 +799,267 @@ impl Telchar {
                 self.menu_opzioni = !aperto;
                 Task::none()
             }
+            Command::OpenBuildOptions => {
+                self.chiudi_menu();
+                self.finestra_compilazione = Some(FinestraCompilazioneState {
+                    bozza: self.impostazioni.build_options.clone(),
+                    modificata: false,
+                });
+                Task::none()
+            }
+            Command::CloseBuildOptions => {
+                self.finestra_compilazione = None;
+                Task::none()
+            }
+            Command::ApplyBuildOptions => {
+                if let Some(bozza) = self.finestra_compilazione.as_ref().map(|s| s.bozza.clone()) {
+                    self.applica_opzioni_compilazione(bozza, false);
+                }
+                Task::none()
+            }
+            Command::SaveAndCloseBuildOptions => {
+                if let Some(bozza) = self.finestra_compilazione.as_ref().map(|s| s.bozza.clone()) {
+                    self.applica_opzioni_compilazione(bozza, true);
+                }
+                Task::none()
+            }
+            Command::ResetBuildOptions => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    state.bozza = BuildOptions::default();
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::UpdateMetaCommand(campo, valore) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    match campo {
+                        MetaCommandField::CompilaEVisualizza => {
+                            state.bozza.meta.compila_e_visualizza = valore;
+                        }
+                        MetaCommandField::CompilatorePredefinito => {
+                            state.bozza.meta.compilatore_predefinito = valore;
+                        }
+                        MetaCommandField::VisualizzatorePredefinito => {
+                            state.bozza.meta.visualizzatore_predefinito = valore;
+                        }
+                        MetaCommandField::VisualizzatorePdf => {
+                            state.bozza.meta.visualizzatore_pdf = valore;
+                        }
+                        MetaCommandField::Bibliografia => {
+                            state.bozza.meta.bibliografia = valore;
+                        }
+                        MetaCommandField::Indice => {
+                            state.bozza.meta.indice = valore;
+                        }
+                        MetaCommandField::Glossario => {
+                            state.bozza.meta.glossario = valore;
+                        }
+                        MetaCommandField::CatenaPs => {
+                            state.bozza.meta.catena_ps = valore;
+                        }
+                    }
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::RunMetaCommand(campo) => {
+                let opzioni = self
+                    .finestra_compilazione
+                    .as_ref()
+                    .map(|s| s.bozza.clone())
+                    .unwrap_or_else(|| self.impostazioni.build_options.clone());
+                let expr = match campo {
+                    MetaCommandField::CompilaEVisualizza => &opzioni.meta.compila_e_visualizza,
+                    MetaCommandField::CompilatorePredefinito => {
+                        &opzioni.meta.compilatore_predefinito
+                    }
+                    MetaCommandField::VisualizzatorePredefinito => {
+                        &opzioni.meta.visualizzatore_predefinito
+                    }
+                    MetaCommandField::VisualizzatorePdf => &opzioni.meta.visualizzatore_pdf,
+                    MetaCommandField::Bibliografia => &opzioni.meta.bibliografia,
+                    MetaCommandField::Indice => &opzioni.meta.indice,
+                    MetaCommandField::Glossario => &opzioni.meta.glossario,
+                    MetaCommandField::CatenaPs => &opzioni.meta.catena_ps,
+                };
+                let root = self
+                    .file_corrente
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("documento.tex"));
+                let ctx = CommandContext::new(root);
+                match risolvi_catena(expr, &opzioni, &ctx) {
+                    Ok(passi) => self.esegui_passi_risolti(passi, opzioni),
+                    Err(err) => {
+                        self.stato = format!("Errore meta-comando: {err}");
+                        Task::none()
+                    }
+                }
+            }
+            Command::AddUserCommand => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    let n = state.bozza.comandi_utente.len() + 1;
+                    state.bozza.comandi_utente.push(UserCommand::new(
+                        format!("ComandoUtente{n}"),
+                        r#"pdflatex -synctex=1 -interaction=nonstopmode %.tex"#,
+                    ));
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::AddFmtPresetCommand => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    let mut preset = UserCommand::preset_fmt_veloce();
+                    if state
+                        .bozza
+                        .comandi_utente
+                        .iter()
+                        .any(|c| c.id == preset.id)
+                    {
+                        let n = state.bozza.comandi_utente.len() + 1;
+                        preset.id = format!("CompilazioneCustom{n}");
+                    }
+                    state.bozza.comandi_utente.push(preset);
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::RemoveUserCommand(idx) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    if idx < state.bozza.comandi_utente.len() {
+                        state.bozza.comandi_utente.remove(idx);
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::MoveUserCommandUp(idx) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    if idx > 0 && idx < state.bozza.comandi_utente.len() {
+                        state.bozza.comandi_utente.swap(idx - 1, idx);
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::MoveUserCommandDown(idx) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    if idx + 1 < state.bozza.comandi_utente.len() {
+                        state.bozza.comandi_utente.swap(idx, idx + 1);
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::UpdateUserCommandId(idx, nuovo_id) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    if let Some(cmd) = state.bozza.comandi_utente.get_mut(idx) {
+                        cmd.id = nuovo_id;
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::UpdateUserCommandLine(idx, nuova_riga) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    if let Some(cmd) = state.bozza.comandi_utente.get_mut(idx) {
+                        cmd.comando = nuova_riga;
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::SetUserCommandAsDefault(idx) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    if let Some(cmd) = state.bozza.comandi_utente.get(idx) {
+                        let id = cmd.id.trim();
+                        if !id.is_empty() {
+                            state.bozza.meta.compilatore_predefinito = format!("txs:///{id}");
+                            state.modificata = true;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Command::RunUserCommand(idx) => {
+                let opzioni = self
+                    .finestra_compilazione
+                    .as_ref()
+                    .map(|s| s.bozza.clone())
+                    .unwrap_or_else(|| self.impostazioni.build_options.clone());
+                let Some(cmd) = opzioni.comandi_utente.get(idx).cloned() else {
+                    return Task::none();
+                };
+                let root = self
+                    .file_corrente
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("documento.tex"));
+                let ctx = CommandContext::new(root);
+                match risolvi_comando_utente(&cmd, &opzioni, &ctx) {
+                    Ok(passi) => self.esegui_passi_risolti(passi, opzioni),
+                    Err(err) => {
+                        self.stato = format!("Errore comando utente «{}»: {err}", cmd.id);
+                        Task::none()
+                    }
+                }
+            }
+            Command::ToggleBuildFlag(flag) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    let f = &mut state.bozza.opzioni;
+                    match flag {
+                        BuildFlagField::ControllaBibliografia => {
+                            f.controlla_bibliografia = !f.controlla_bibliografia;
+                        }
+                        BuildFlagField::MostraMessaggiAvvio => {
+                            f.mostra_messaggi_avvio = !f.mostra_messaggi_avvio;
+                        }
+                        BuildFlagField::RiusaIstanzaVisualizzatore => {
+                            f.riusa_istanza_visualizzatore = !f.riusa_istanza_visualizzatore;
+                        }
+                        BuildFlagField::SostituisciVariabiliAmbiente => {
+                            f.sostituisci_variabili_ambiente = !f.sostituisci_variabili_ambiente;
+                        }
+                        BuildFlagField::MostraLogSuErrore => {
+                            f.mostra_log_su_errore = !f.mostra_log_su_errore;
+                        }
+                        BuildFlagField::InterpretaCommentiMagici => {
+                            f.interpreta_commenti_magici = !f.interpreta_commenti_magici;
+                        }
+                    }
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::SelectStdoutPolicy(policy) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    state.bozza.opzioni.mostra_stdout = policy;
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::SetMaxCompilationCycles(cicli) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    state.bozza.opzioni.max_cicli_compilazione = cicli.clamp(1, 20);
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::UpdateAdditionalPath(campo, val) => {
+                if let Some(state) = &mut self.finestra_compilazione {
+                    match campo {
+                        AdditionalPathField::FileRegistro => {
+                            state.bozza.percorsi_aggiuntivi.file_registro = val;
+                        }
+                        AdditionalPathField::FilePdf => {
+                            state.bozza.percorsi_aggiuntivi.file_pdf = val;
+                        }
+                        AdditionalPathField::ComandiPath => {
+                            state.bozza.percorsi_aggiuntivi.comandi_path = val;
+                        }
+                    }
+                    state.modificata = true;
+                }
+                Task::none()
+            }
             Command::SelectTheme(id) => {
                 self.impostazioni.editor_theme = id.clone();
                 self.chiudi_menu();
@@ -618,6 +1074,42 @@ impl Telchar {
                             format!("Tema editor: {nome_tema} (salvataggio fallito: {err})");
                     }
                 }
+                Task::none()
+            }
+            Command::ImportTheme => {
+                self.chiudi_menu();
+                Task::perform(crate::dialogs::scegli_tema_da_importare(), |p| {
+                    Message::Io(IoMessage::TemaScelto(p))
+                })
+            }
+            Command::SetThemeOverwriteDontShowAgain(val) => {
+                if let Some(avviso) = &mut self.avviso_sovrascrittura_tema {
+                    avviso.non_mostrare_piu = val;
+                }
+                Task::none()
+            }
+            Command::ConfirmThemeOverwrite => {
+                if let Some(avviso) = self.avviso_sovrascrittura_tema.take() {
+                    if avviso.non_mostrare_piu {
+                        self.impostazioni.warn_theme_overwrite = false;
+                        if let Ok(nuovo_toml) = settings_io::salva_avviso_sovrascrittura_tema(
+                            self.config_globale.as_deref(),
+                            false,
+                        ) {
+                            self.config_globale = Some(nuovo_toml);
+                        }
+                    }
+                    self.completa_importazione_tema(
+                        avviso.tema,
+                        &avviso.toml_normalizzato,
+                        avviso.convertito,
+                    );
+                }
+                Task::none()
+            }
+            Command::CancelThemeOverwrite => {
+                self.avviso_sovrascrittura_tema = None;
+                self.stato = "Importazione tema annullata".into();
                 Task::none()
             }
             Command::SwitchTab(i) => self.attiva_scheda(i),

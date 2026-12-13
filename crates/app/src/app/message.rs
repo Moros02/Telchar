@@ -55,13 +55,15 @@ pub struct SalvatiProgetto {
 pub enum IoMessage {
     FileAperto(Result<(PathBuf, String), IoError>),
     FileSalvato(Result<PathBuf, IoError>),
-SalvatoPerCompilare(BuildId, Result<SalvatiProgetto, IoError>),
+    SalvatoPerCompilare(BuildId, Result<SalvatiProgetto, IoError>),
     NuovoTcwlScelto(Option<PathBuf>),
     CartellaImportScelta(Option<PathBuf>),
     CartellaExportScelta {
         cartella: Option<PathBuf>,
         come_cwl: bool,
     },
+    /// File tema selezionato dal dialogo "Importa tema...".
+    TemaScelto(Option<PathBuf>),
     /// Evento del file system (`notify`).
     Fs(FsEvent),
     /// Scadenza del debounce degli eventi per percorso, con il token con cui e' stata programmata.

@@ -3,12 +3,15 @@
 //! Ogni tema definisce le superfici dell'editor e i colori dei token sintattici LaTeX
 //! secondo l'impostazione semantica di TeXstudio (`\begin`/`\end`, ambienti matematici,
 //! delimitatori `$`/`\[`, interruzioni `\\`, comandi strutturali, commenti).
-//! La struttura e' serializzabile in TOML/JSON per supportare temi predefiniti e futura
+//! La struttura e' serializzabile in TOML/JSON per supportare temi predefiniti e
 //! importazione/conversione una tantum da temi esterni (es. VS Code).
 
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
+
+/// Intestazione di verifica dello schema nativo salvata sulla prima riga dei file tema `.toml`.
+pub const THEME_SCHEMA_HEADER: &str = "# telchar-theme: v1";
 
 /// Colore RGB a 8 bit per canale, indipendente dal toolkit grafico.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,23 +35,43 @@ impl RgbColor {
         }
     }
 
-    /// Converte da stringa esadecimale `#RRGGBB` o `RRGGBB`.
+    /// Converte da stringa esadecimale `#RRGGBB`, `RRGGBB`, `#RGB` o `#RRGGBBAA` (ignorando alpha).
     pub fn from_hex_str(s: &str) -> Result<Self, String> {
         let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
-        if hex.len() != 6 {
-            return Err(format!("colore RGB esadecimale non valido: «{s}»"));
+        match hex.len() {
+            3 | 4 => {
+                let mut chars = hex.chars();
+                let r_c = chars.next().unwrap();
+                let g_c = chars.next().unwrap();
+                let b_c = chars.next().unwrap();
+                let r = u8::from_str_radix(&format!("{r_c}{r_c}"), 16)
+                    .map_err(|_| format!("componente rosso non valido in «{s}»"))?;
+                let g = u8::from_str_radix(&format!("{g_c}{g_c}"), 16)
+                    .map_err(|_| format!("componente verde non valido in «{s}»"))?;
+                let b = u8::from_str_radix(&format!("{b_c}{b_c}"), 16)
+                    .map_err(|_| format!("componente blu non valido in «{s}»"))?;
+                Ok(Self { r, g, b })
+            }
+            6 | 8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16)
+                    .map_err(|_| format!("componente rosso non valido in «{s}»"))?;
+                let g = u8::from_str_radix(&hex[2..4], 16)
+                    .map_err(|_| format!("componente verde non valido in «{s}»"))?;
+                let b = u8::from_str_radix(&hex[4..6], 16)
+                    .map_err(|_| format!("componente blu non valido in «{s}»"))?;
+                Ok(Self { r, g, b })
+            }
+            _ => Err(format!("colore RGB esadecimale non valido: «{s}»")),
         }
-        let r = u8::from_str_radix(&hex[0..2], 16)
-            .map_err(|_| format!("componente rosso non valido in «{s}»"))?;
-        let g = u8::from_str_radix(&hex[2..4], 16)
-            .map_err(|_| format!("componente verde non valido in «{s}»"))?;
-        let b = u8::from_str_radix(&hex[4..6], 16)
-            .map_err(|_| format!("componente blu non valido in «{s}»"))?;
-        Ok(Self { r, g, b })
     }
 
     pub fn to_hex_string(self) -> String {
         format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    /// Luminanza percepita (0.0 .. 255.0).
+    pub fn perceived_luminance(self) -> f32 {
+        0.299 * (self.r as f32) + 0.587 * (self.g as f32) + 0.114 * (self.b as f32)
     }
 }
 
@@ -113,10 +136,31 @@ impl RgbaColor {
         Self { r, g, b, a }
     }
 
-    /// Converte da stringa esadecimale `#RRGGBBAA` o `#RRGGBB` (con alpha `0xFF`).
+    /// Converte da stringa esadecimale `#RRGGBBAA`, `#RRGGBB`, `#RGBA` o `#RGB`.
     pub fn from_hex_str(s: &str) -> Result<Self, String> {
         let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
         match hex.len() {
+            3 => {
+                let rgb = RgbColor::from_hex_str(hex)?;
+                Ok(Self {
+                    r: rgb.r,
+                    g: rgb.g,
+                    b: rgb.b,
+                    a: 0xFF,
+                })
+            }
+            4 => {
+                let rgb = RgbColor::from_hex_str(hex)?;
+                let a_c = hex.chars().nth(3).unwrap();
+                let a = u8::from_str_radix(&format!("{a_c}{a_c}"), 16)
+                    .map_err(|_| format!("componente alpha non valido in «{s}»"))?;
+                Ok(Self {
+                    r: rgb.r,
+                    g: rgb.g,
+                    b: rgb.b,
+                    a,
+                })
+            }
             6 => {
                 let rgb = RgbColor::from_hex_str(hex)?;
                 Ok(Self {
@@ -351,6 +395,17 @@ impl EditorTheme {
     pub fn builtin_by_id(id: &str) -> Option<Self> {
         Self::builtin_themes().into_iter().find(|t| t.id == id)
     }
+
+    /// Serializza il tema nel formato nativo TOML preceduto dalla riga di verifica schema.
+    pub fn to_native_toml(&self) -> Result<String, String> {
+        let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        Ok(format!("{THEME_SCHEMA_HEADER}\n{body}"))
+    }
+
+    /// Deserializza un tema dal formato nativo TOML.
+    pub fn from_native_toml(testo: &str) -> Result<Self, String> {
+        toml::from_str(testo).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -374,7 +429,8 @@ mod tests {
     #[test]
     fn roundtrip_toml_tema_completo() {
         let originale = EditorTheme::texstudio_classic();
-        let serializzato = toml::to_string(&originale).expect("serializzazione tema");
+        let serializzato = originale.to_native_toml().expect("serializzazione tema");
+        assert!(serializzato.starts_with(THEME_SCHEMA_HEADER));
         let ripristinato: EditorTheme =
             toml::from_str(&serializzato).expect("deserializzazione tema");
         assert_eq!(originale, ripristinato);
@@ -385,6 +441,10 @@ mod tests {
         assert_eq!(
             RgbColor::from_hex_str("#12354E").unwrap(),
             RgbColor::new(0x12, 0x35, 0x4E)
+        );
+        assert_eq!(
+            RgbColor::from_hex_str("#ABC").unwrap(),
+            RgbColor::new(0xAA, 0xBB, 0xCC)
         );
         assert_eq!(
             RgbaColor::from_hex_str("#B5D5FF99").unwrap(),
