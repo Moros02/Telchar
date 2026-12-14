@@ -262,27 +262,72 @@ impl Telchar {
     }
 }
 
+const ESTENSIONI_AUX: &[&str] = &[
+    "aux", "toc", "lof", "lot", "out", "bbl", "bcf", "nav", "snm", "vrb",
+];
+
+async fn salva_snapshot_aux(
+    pdf_atteso: &std::path::Path,
+    dir_lavoro: &std::path::Path,
+) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut snapshot = Vec::new();
+    for ext in ESTENSIONI_AUX {
+        let p = pdf_atteso.with_extension(ext);
+        if let Ok(dati) = tokio::fs::read(&p).await {
+            snapshot.push((p, dati));
+        }
+    }
+    // Preserva anche eventuali .aux secondari generati da \include{...}
+    if let Ok(mut entries) = tokio::fs::read_dir(dir_lavoro).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("aux")
+                && !snapshot.iter().any(|(esistente, _)| esistente == &p)
+            {
+                if let Ok(dati) = tokio::fs::read(&p).await {
+                    snapshot.push((p, dati));
+                }
+            }
+        }
+    }
+    snapshot
+}
+
+async fn ripristina_snapshot_aux(snapshot: Vec<(PathBuf, Vec<u8>)>) {
+    for (path, dati) in snapshot {
+        let _ = tokio::fs::write(path, dati).await;
+    }
+}
+
 async fn esegui_catena(
     passi: Vec<ResolvedStep>,
     dir_lavoro: PathBuf,
     pdf_atteso: PathBuf,
 ) -> Result<CompileOutput, CompileError> {
+    let snapshot_aux = salva_snapshot_aux(&pdf_atteso, &dir_lavoro).await;
     let mut log_totale = String::new();
     let mut passate = 0;
 
     for passo in passi {
         if let ResolvedStep::External { program, args, .. } = passo {
             passate += 1;
-            let output = tokio::process::Command::new(&program)
+            let output = match tokio::process::Command::new(&program)
                 .args(&args)
                 .current_dir(&dir_lavoro)
+                .stdin(std::process::Stdio::null())
                 .output()
                 .await
-                .map_err(|e| CompileError {
-                    exit_code: None,
-                    log_output: format!("{log_totale}\nImpossibile avviare `{program}`: {e}"),
-                    diagnostics: Vec::new(),
-                })?;
+            {
+                Ok(out) => out,
+                Err(e) => {
+                    ripristina_snapshot_aux(snapshot_aux).await;
+                    return Err(CompileError {
+                        exit_code: None,
+                        log_output: format!("{log_totale}\nImpossibile avviare `{program}`: {e}"),
+                        diagnostics: Vec::new(),
+                    });
+                }
+            };
 
             log_totale.push_str(&String::from_utf8_lossy(&output.stdout));
             if !output.stderr.is_empty() {
@@ -290,6 +335,7 @@ async fn esegui_catena(
             }
 
             if !output.status.success() {
+                ripristina_snapshot_aux(snapshot_aux).await;
                 return Err(CompileError {
                     exit_code: output.status.code(),
                     log_output: log_totale,
@@ -298,6 +344,7 @@ async fn esegui_catena(
             }
         }
     }
+
     let synctex_atteso = pdf_atteso.with_extension("synctex.gz");
     let log_atteso = pdf_atteso.with_extension("log");
     let aux_atteso = pdf_atteso.with_extension("aux");
