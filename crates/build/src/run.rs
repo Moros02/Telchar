@@ -88,6 +88,13 @@ pub enum BuildEvent {
 pub struct BuildCanceller(oneshot::Sender<()>);
 
 impl BuildCanceller {
+    /// Crea una coppia `(BuildCanceller, Receiver<()>)` per collegare la cancellazione
+    /// anche a esecutori di build esterni o interattivi gestiti da `app`.
+    pub fn nuova_coppia() -> (Self, oneshot::Receiver<()>) {
+        let (tx, rx) = oneshot::channel();
+        (Self(tx), rx)
+    }
+
     /// Termina l'intero albero di processi; l'evento finale sara' `BuildEvent::Cancelled`.
     pub fn cancel(self) {
         let _ = self.0.send(());
@@ -118,12 +125,12 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 pub fn start(req: BuildRequest) -> BuildHandle {
     let id = req.id;
     let (tx, events) = mpsc::channel(CAPIENZA_EVENTI);
-    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (canceller, cancel_rx) = BuildCanceller::nuova_coppia();
     runtime().spawn(esegui(req, tx, Annulla(cancel_rx)));
     BuildHandle {
         id,
         events,
-        canceller: BuildCanceller(cancel_tx),
+        canceller,
     }
 }
 

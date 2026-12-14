@@ -34,6 +34,8 @@ pub struct Settings {
     pub custom_themes: Vec<EditorTheme>,
     /// Se `true`, mostra un avviso di conferma prima di sovrascrivere un tema esistente.
     pub warn_theme_overwrite: bool,
+    /// Se `true`, mostra i warning di sintassi provenienti dal server LSP nel pannello Problemi.
+    pub mostra_warning_sintassi: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +69,7 @@ pub struct SettingsFile {
     #[serde(rename = "theme")]
     pub themes: Vec<EditorTheme>,
     pub warn_theme_overwrite: Option<bool>,
+    pub mostra_warning_sintassi: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -144,6 +147,25 @@ pub fn aggiorna_avviso_sovrascrittura_tema_in_toml(
     tabella.insert(
         "warn_theme_overwrite".to_string(),
         toml::Value::Boolean(warn),
+    );
+    toml::to_string_pretty(&tabella)
+        .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
+}
+
+/// Aggiorna (o inserisce) la chiave `mostra_warning_sintassi` in un testo TOML esistente
+/// preservando tutte le altre sezioni e impostazioni dell'utente.
+pub fn aggiorna_mostra_warning_sintassi_in_toml(
+    esistente: Option<&str>,
+    mostra: bool,
+) -> Result<String, SettingsError> {
+    let mut tabella: toml::Table = match esistente {
+        Some(testo) if !testo.trim().is_empty() => toml::from_str(testo)
+            .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))?,
+        _ => toml::Table::new(),
+    };
+    tabella.insert(
+        "mostra_warning_sintassi".to_string(),
+        toml::Value::Boolean(mostra),
     );
     toml::to_string_pretty(&tabella)
         .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
@@ -229,6 +251,7 @@ impl Settings {
             editor_theme: EditorTheme::DEFAULT_ID.to_string(),
             custom_themes: Vec::new(),
             warn_theme_overwrite: true,
+            mostra_warning_sintassi: true,
         }
     }
 
@@ -356,6 +379,9 @@ impl Settings {
         if let Some(avviso_sovrascrittura) = file.warn_theme_overwrite {
             self.warn_theme_overwrite = avviso_sovrascrittura;
         }
+        if let Some(mostra_warning) = file.mostra_warning_sintassi {
+            self.mostra_warning_sintassi = mostra_warning;
+        }
         avvisi
     }
 
@@ -448,5 +474,18 @@ mod tests {
         assert_eq!(s.editor_theme, "texstudio-dark");
         assert_eq!(s.build.default_profile, "draft");
         assert_eq!(s.build_options, opts);
+    }
+
+    #[test]
+    fn roundtrip_toml_mostra_warning_sintassi_preserva_altre_chiavi() {
+        let (default_s, _) = Settings::layered(None, None, None);
+        assert!(default_s.mostra_warning_sintassi);
+
+        let iniziale = "editor_theme = \"texstudio-dark\"\n";
+        let aggiornato = aggiorna_mostra_warning_sintassi_in_toml(Some(iniziale), false).unwrap();
+        let (s, avvisi) = Settings::layered(Some(&aggiornato), None, None);
+        assert!(avvisi.is_empty(), "{avvisi:?}");
+        assert_eq!(s.editor_theme, "texstudio-dark");
+        assert!(!s.mostra_warning_sintassi);
     }
 }

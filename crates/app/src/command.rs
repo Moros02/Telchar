@@ -1,3 +1,4 @@
+use crate::app::SchedaInferiore;
 use iced::keyboard::{key::Named, Key, Modifiers};
 use std::path::PathBuf;
 use telchar_core::{Engine, SourceLocation, StdoutPolicy};
@@ -24,6 +25,7 @@ pub enum BuildFlagField {
     SostituisciVariabiliAmbiente,
     MostraLogSuErrore,
     InterpretaCommentiMagici,
+    ModalitaInterattivaBuild,
 }
 
 /// Campo nella sottosezione "Percorsi di ricerca aggiuntivi".
@@ -163,6 +165,24 @@ pub enum Command {
     ReloadExternal,
     /// Banner "Ignora": tiene il buffer.
     IgnoreExternal,
+
+    // --- menu Visualizza, pannello inferiore e terminale ---
+    /// Apre/chiude il menu a discesa "Visualizza".
+    ToggleMenuVisualizza,
+    /// Mostra/nasconde i warning di sintassi provenienti dall'LSP nel pannello Problemi.
+    ToggleSyntaxWarnings,
+    /// Mostra/chiude il pannello inferiore (Output / Problemi / Terminale).
+    ToggleBottomPanel,
+    /// Seleziona una scheda specifica del pannello inferiore (e lo apre se chiuso).
+    SelectBottomTab(SchedaInferiore),
+    /// Mostra/attiva la scheda Terminale e avvia la shell se non e' in esecuzione.
+    ToggleTerminal,
+    /// Riavvia il processo della shell persistente nel terminale integrato.
+    RestartTerminal,
+    /// Termina il processo della shell persistente nel terminale integrato.
+    StopTerminal,
+    /// Pulisce il contenuto testuale del terminale integrato.
+    ClearTerminal,
 }
 
 /// `command == true` richiede Ctrl (Windows/Linux) o Cmd (macOS) e fa combaciare esattamente
@@ -296,6 +316,22 @@ pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
                 shift: true,
             },
             Command::PrevTab,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("`".into()),
+                command: true,
+                shift: false,
+            },
+            Command::ToggleTerminal,
+        ),
+        (
+            Shortcut {
+                key: Key::Character("t".into()),
+                command: true,
+                shift: true,
+            },
+            Command::ToggleBottomPanel,
         ),
         (
             Shortcut {

@@ -1,15 +1,121 @@
 use super::stile;
-use crate::app::{EditorMessage, Message, Telchar};
-use iced::widget::{button, column, container, scrollable, text, text_editor, Column};
-use iced::{Color, Element, Fill, Font};
+use crate::app::{
+    BuildEventMsg, EditorMessage, Message, SchedaInferiore, Telchar, TerminaleMessage,
+};
+use crate::command::Command;
+use iced::widget::{
+    button, checkbox, column, container, horizontal_space, row, scrollable, text, text_editor,
+    text_input, Column,
+};
+use iced::{Alignment, Background, Color, Element, Fill, Font, Length};
 use telchar_core::Severity;
 
-pub fn view(app: &Telchar) -> Element<'_, Message> {
-    let mut pannello: Column<'_, Message> = Column::new().spacing(6).height(Fill);
+fn pulsante_scheda(
+    etichetta: String,
+    scheda: SchedaInferiore,
+    attiva: bool,
+) -> Element<'static, Message> {
+    button(text(etichetta).size(12))
+        .padding([4, 12])
+        .style(move |t, s| stile::bottone_voce_menu(t, s, attiva))
+        .on_press(Message::Command(Command::SelectBottomTab(scheda)))
+        .into()
+}
 
-    // Elenco errori/avvisi cliccabili (solo se ce ne sono). Un clic apre il file
-    // (in una scheda) alla riga giusta, anche se non e' il file attivo.
-    if !app.diagnostics.is_empty() {
+fn separatore_orizzontale() -> Element<'static, Message> {
+    container(iced::widget::Space::new(Fill, Length::Fixed(1.0)))
+        .width(Fill)
+        .height(Length::Fixed(1.0))
+        .style(|_t| container::Style {
+            background: Some(Background::Color(stile::BORDO_SEPARATORE)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn vista_output(app: &Telchar) -> Element<'_, Message> {
+    let build_interattiva = app.build_stdin_tx.is_some();
+
+    let mut col: Column<'_, Message> = Column::new().spacing(6).width(Fill).height(Fill);
+
+    // Log selezionabile e copiabile, ma non modificabile.
+    col = col.push(
+        text_editor(&app.log_content)
+            .font(Font::MONOSPACE)
+            .height(Fill)
+            .style(stile::stile_terminale)
+            .on_action(|a| Message::Editor(EditorMessage::LogAction(a))),
+    );
+
+    if build_interattiva {
+        let barra_stdin = row![
+            text("stdin >")
+                .size(12)
+                .font(Font::MONOSPACE)
+                .color(Color::from_rgb8(138, 212, 160)),
+            text_input(
+                "Inserisci risposta per TeX (es. x per uscire, Invio per continuare)...",
+                &app.build_stdin_input,
+            )
+            .on_input(|s| Message::Build(BuildEventMsg::StdinInput(s)))
+            .on_submit(Message::Build(BuildEventMsg::InviaStdin))
+            .size(12)
+            .padding([4, 8])
+            .width(Fill),
+            button(text("Invia").size(12))
+                .padding([4, 12])
+                .style(stile::bottone_barra)
+                .on_press(Message::Build(BuildEventMsg::InviaStdin)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
+        col = col.push(barra_stdin);
+    }
+
+    col.into()
+}
+
+fn vista_problemi(app: &Telchar) -> Element<'_, Message> {
+    let n_errori = app
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let n_avvisi = app
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .count();
+
+    let riepilogo = text(format!("Errori: {n_errori}   |   Avvisi: {n_avvisi}"))
+        .size(12)
+        .color(stile::TESTO_CHIARO);
+
+    let filtro_warning = checkbox(
+        "Mostra warning di sintassi",
+        app.impostazioni.mostra_warning_sintassi,
+    )
+    .on_toggle(|_| Message::Command(Command::ToggleSyntaxWarnings))
+    .text_size(12);
+
+    let barra_filtro = row![riepilogo, horizontal_space(), filtro_warning]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
+    let contenuto_lista: Element<'_, Message> = if app.diagnostics.is_empty() {
+        container(
+            text("Nessun errore o avviso rilevato.")
+                .size(12)
+                .color(stile::TESTO_ATTENUATO),
+        )
+        .padding([6, 4])
+        .width(Fill)
+        .height(Fill)
+        .into()
+    } else {
         let voci: Vec<Element<'_, Message>> = app
             .diagnostics
             .iter()
@@ -35,17 +141,163 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             })
             .collect();
 
-        pannello = pannello.push(scrollable(column(voci).width(Fill)).height(84).width(Fill));
+        scrollable(column(voci).spacing(2).width(Fill))
+            .height(Fill)
+            .width(Fill)
+            .into()
+    };
+
+    column![barra_filtro, contenuto_lista]
+        .spacing(6)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn vista_terminale(app: &Telchar) -> Element<'_, Message> {
+    let stato_shell = if app.terminale.attivo {
+        text("● Shell attiva")
+            .size(12)
+            .color(Color::from_rgb8(138, 212, 160))
+    } else {
+        text("○ Shell non attiva")
+            .size(12)
+            .color(stile::TESTO_ATTENUATO)
+    };
+
+    let btn_avvia = button(text("Avvia").size(12))
+        .padding([3, 10])
+        .style(stile::bottone_barra)
+        .on_press_maybe(
+            (!app.terminale.attivo).then_some(Message::Command(Command::ToggleTerminal)),
+        );
+
+    let btn_riavvia = button(text("Riavvia").size(12))
+        .padding([3, 10])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::RestartTerminal));
+
+    let btn_ferma = button(text("Ferma").size(12))
+        .padding([3, 10])
+        .style(stile::bottone_barra)
+        .on_press_maybe(
+            app.terminale
+                .attivo
+                .then_some(Message::Command(Command::StopTerminal)),
+        );
+
+    let btn_pulisci = button(text("Pulisci").size(12))
+        .padding([3, 10])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::ClearTerminal));
+
+    let barra_controlli = row![
+        stato_shell,
+        horizontal_space(),
+        btn_avvia,
+        btn_riavvia,
+        btn_ferma,
+        btn_pulisci,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let area_output = text_editor(&app.terminale.contenuto)
+        .font(Font::MONOSPACE)
+        .height(Fill)
+        .style(stile::stile_terminale)
+        .on_action(|a| Message::Terminale(TerminaleMessage::Action(a)));
+
+    let barra_comando = row![
+        text("$")
+            .size(12)
+            .font(Font::MONOSPACE)
+            .color(stile::TESTO_CHIARO),
+        text_input("Scrivi un comando shell e premi Invio...", &app.terminale.input)
+            .on_input(|s| Message::Terminale(TerminaleMessage::InputChanged(s)))
+            .on_submit(Message::Terminale(TerminaleMessage::InviaComando))
+            .size(12)
+            .padding([4, 8])
+            .width(Fill),
+        button(text("Invia").size(12))
+            .padding([4, 12])
+            .style(stile::bottone_barra)
+            .on_press(Message::Terminale(TerminaleMessage::InviaComando)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    column![barra_controlli, area_output, barra_comando]
+        .spacing(6)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+pub fn view(app: &Telchar) -> Element<'_, Message> {
+    let build_interattiva = app.build_stdin_tx.is_some();
+
+    let etichetta_problemi = if app.diagnostics.is_empty() {
+        "Problemi".to_string()
+    } else {
+        format!("Problemi ({})", app.diagnostics.len())
+    };
+
+    let etichetta_terminale = if app.terminale.attivo {
+        "Terminale ●".to_string()
+    } else {
+        "Terminale".to_string()
+    };
+
+    let mut barra_schede = row![
+        pulsante_scheda(
+            "Output".to_string(),
+            SchedaInferiore::Output,
+            app.scheda_inferiore == SchedaInferiore::Output,
+        ),
+        pulsante_scheda(
+            etichetta_problemi,
+            SchedaInferiore::Problemi,
+            app.scheda_inferiore == SchedaInferiore::Problemi,
+        ),
+        pulsante_scheda(
+            etichetta_terminale,
+            SchedaInferiore::Terminale,
+            app.scheda_inferiore == SchedaInferiore::Terminale,
+        ),
+        horizontal_space(),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    if build_interattiva {
+        barra_schede = barra_schede.push(
+            text("● Modalità interattiva attiva")
+                .size(11)
+                .color(Color::from_rgb8(138, 212, 160)),
+        );
     }
 
-    // Log selezionabile e copiabile, ma non modificabile.
-    pannello = pannello.push(
-        text_editor(&app.log_content)
-            .font(Font::MONOSPACE)
-            .height(Fill)
-            .style(stile::stile_terminale)
-            .on_action(|a| Message::Editor(EditorMessage::LogAction(a))),
+    barra_schede = barra_schede.push(
+        button(text("✕").size(11))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::ToggleBottomPanel)),
     );
+
+    let corpo_scheda = match app.scheda_inferiore {
+        SchedaInferiore::Output => vista_output(app),
+        SchedaInferiore::Problemi => vista_problemi(app),
+        SchedaInferiore::Terminale => vista_terminale(app),
+    };
+
+    let pannello = column![barra_schede, separatore_orizzontale(), corpo_scheda]
+        .spacing(6)
+        .width(Fill)
+        .height(Fill);
 
     container(pannello)
         .width(Fill)

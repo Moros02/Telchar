@@ -6,3 +6,4 @@ mod lsp;
 mod pdf;
 mod ricerca;
 mod schede;
+mod terminale;

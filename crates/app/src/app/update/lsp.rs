@@ -406,10 +406,14 @@ impl Telchar {
         // Buffer senza nome: l'unico documento aperto e' il file temporaneo, quindi le voci
         // restano senza file (e cliccabili) invece di mostrare il percorso temporaneo.
         let senza_titolo = self.file_corrente.is_none();
+        let mostra_warning = self.impostazioni.mostra_warning_sintassi;
         let mut live: Vec<Diagnostic> = Vec::new();
         for (path, diagnostiche) in &self.lsp_diagnostics {
             let relativo = relativo_a(base.as_deref(), path);
             for d in diagnostiche {
+                if !mostra_warning && d.severity == telchar_core::Severity::Warning {
+                    continue;
+                }
                 let mut d = d.clone();
                 d.file = if senza_titolo {
                     None

@@ -386,6 +386,14 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
             BuildFlagField::RiusaIstanzaVisualizzatore
         )))
         .text_size(12),
+        checkbox(
+            "Modalità interattiva (consente input su stdin durante la compilazione)",
+            opzioni.modalita_interattiva_build,
+        )
+        .on_toggle(|_| Message::Command(Command::ToggleBuildFlag(
+            BuildFlagField::ModalitaInterattivaBuild
+        )))
+        .text_size(12),
     ]
     .spacing(8)
     .width(Fill);

@@ -4,6 +4,7 @@ mod update;
 
 pub use message::{
     BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg, SalvatiProgetto,
+    TerminaleEvent, TerminaleMessage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +28,8 @@ use iced::{mouse, window, Point, Subscription, Task};
 use scheduler::BuildScheduler;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::cwl::RankedCandidate;
 use telchar_core::theme_import::{import_all_and_normalize, ThemeImportKind};
@@ -42,6 +45,78 @@ use telchar_syntax::SyntaxTree;
 
 /// Altezza assunta per il viewer PDF finche' non arriva il primo evento di scorrimento.
 const ALTEZZA_VISTA_INIZIALE: f32 = 1600.0;
+
+/// Limite massimo di caratteri mantenuti nel buffer live dell'output di build.
+pub(crate) const MAX_CARATTERI_LOG_BUILD: usize = 300_000;
+
+/// Rimuove sequenze di escape ANSI (CSI, OSC, escape brevi) e normalizza i ritorni a capo
+/// affinche' l'output di processi e shell sia leggibile e sicuro dentro `text_editor::Content`.
+pub(crate) fn pulisci_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    while let Some(&next) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some('(') | Some(')') | Some('*') | Some('+') => {
+                    chars.next();
+                    chars.next();
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            },
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                    out.push('\n');
+                }
+            }
+            '\n' | '\t' => out.push(c),
+            c if (c as u32) < 0x20 || c == '\x7f' => {}
+            _ => out.push(c),
+        }
+    }
+
+    out
+}
+
+pub(crate) fn tronca_log_se_necessario(buffer: &mut String) {
+    if buffer.len() <= MAX_CARATTERI_LOG_BUILD {
+        return;
+    }
+    let eccesso = buffer.len() - MAX_CARATTERI_LOG_BUILD;
+    let mut inizio = eccesso;
+    while inizio < buffer.len() && !buffer.is_char_boundary(inizio) {
+        inizio += 1;
+    }
+    if let Some(pos_newline) = buffer[inizio..].find('\n') {
+        inizio += pos_newline + 1;
+    }
+    buffer.drain(..inizio);
+}
 
 /// Identificatore dello `scrollable` che contiene numeri di riga + editor.
 pub fn id_scroll_editor() -> scrollable::Id {
@@ -146,6 +221,42 @@ pub enum PannelloLaterale {
     File,
 }
 
+/// Scheda attiva nel pannello inferiore richiudibile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SchedaInferiore {
+    #[default]
+    Output,
+    Problemi,
+    Terminale,
+}
+
+/// Stato della shell persistente integrata nella scheda Terminale.
+pub struct TerminaleState {
+    pub attivo: bool,
+    pub contenuto: text_editor::Content,
+    pub buffer: String,
+    pub input: String,
+    pub stdin_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    pub kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    pub generazione: u64,
+}
+
+impl Default for TerminaleState {
+    fn default() -> Self {
+        Self {
+            attivo: false,
+            contenuto: text_editor::Content::with_text(
+                "Terminale non avviato. Premi \"Avvia\" o scrivi un comando.",
+            ),
+            buffer: String::new(),
+            input: String::new(),
+            stdin_tx: None,
+            kill_tx: None,
+            generazione: 0,
+        }
+    }
+}
+
 /// Stato della barra Find & Replace dell'editor.
 #[derive(Debug, Clone, Default)]
 pub struct RicercaState {
@@ -225,6 +336,7 @@ pub struct Telchar {
     pub menu_editor: Option<Point>,
     pub menu_opzioni: bool,
     pub menu_temi_aperto: bool,
+    pub menu_visualizza: bool,
     pub avviso_sovrascrittura_tema: Option<AvvisoSovrascritturaTema>,
     pub finestra_compilazione: Option<FinestraCompilazioneState>,
     pub ricerca: RicercaState,
@@ -266,7 +378,7 @@ pub struct Telchar {
     /// Risposta di completamento attesa dall'LSP (vedi `RichiestaCompletamento`).
     pub completamento_richiesta: Option<RichiestaCompletamento>,
 
-    // --- build ---
+    // --- build e pannello inferiore ---
     pub scheduler: BuildScheduler,
     pub canceller: Option<BuildCanceller>,
     pub profilo: String,
@@ -275,6 +387,14 @@ pub struct Telchar {
     pub radice_build: Option<PathBuf>,
     /// Impronta bibliografica dell'ultima build riuscita, con la sua radice.
     pub impronta_bib: Option<(PathBuf, AuxFingerprint)>,
+    pub pannello_inferiore_aperto: bool,
+    pub scheda_inferiore: SchedaInferiore,
+    pub build_log_buffer: String,
+    pub build_streaming_attivo: Arc<AtomicBool>,
+    pub build_log_condiviso: Option<Arc<Mutex<String>>>,
+    pub build_stdin_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    pub build_stdin_input: String,
+    pub terminale: TerminaleState,
 
     // --- visualizzatore PDF (scorrimento continuo virtualizzato) ---
     pub pdf_worker: Option<PdfWorker>,
@@ -345,6 +465,7 @@ impl Telchar {
                 menu_editor: None,
                 menu_opzioni: false,
                 menu_temi_aperto: false,
+                menu_visualizza: false,
                 avviso_sovrascrittura_tema: None,
                 finestra_compilazione: None,
                 ricerca: RicercaState::default(),
@@ -383,6 +504,14 @@ impl Telchar {
                 motore,
                 radice_build: None,
                 impronta_bib: None,
+                pannello_inferiore_aperto: true,
+                scheda_inferiore: SchedaInferiore::Output,
+                build_log_buffer: String::new(),
+                build_streaming_attivo: Arc::new(AtomicBool::new(true)),
+                build_log_condiviso: None,
+                build_stdin_tx: None,
+                build_stdin_input: String::new(),
+                terminale: TerminaleState::default(),
 
                 pdf_worker,
                 pdf_generation: 0,
@@ -455,6 +584,7 @@ impl Telchar {
             Message::Build(m) => self.update_build(m),
             Message::Pdf(m) => self.update_pdf(m),
             Message::Lsp(m) => self.update_lsp(m),
+            Message::Terminale(m) => self.update_terminale(m),
             Message::Layout(msg) => {
                 self.layout.update(msg, self.mostra_outline);
                 Task::none()
@@ -472,7 +602,37 @@ impl Telchar {
         self.menu_pdf = None;
         self.menu_opzioni = false;
         self.menu_temi_aperto = false;
+        self.menu_visualizza = false;
         self.chiudi_completamento();
+    }
+
+    /// Aggiorna il flag atomico di visibilita' della scheda Output e, se l'utente
+    /// apre il pannello o seleziona Output durante una build attiva, allinea subito
+    /// il buffer a schermo dallo snapshot condiviso in background.
+    pub(crate) fn aggiorna_stato_streaming_build(&mut self) {
+        let visibile =
+            self.pannello_inferiore_aperto && self.scheda_inferiore == SchedaInferiore::Output;
+        let era_visibile = self
+            .build_streaming_attivo
+            .swap(visibile, Ordering::AcqRel);
+
+        if visibile && !era_visibile && self.in_compilazione() {
+            let snapshot = self
+                .build_log_condiviso
+                .as_ref()
+                .and_then(|log| log.lock().ok().map(|g| g.clone()));
+            if let Some(grezzo) = snapshot {
+                let mut pulito = pulisci_ansi(&grezzo);
+                if !pulito.is_empty() {
+                    tronca_log_se_necessario(&mut pulito);
+                    self.build_log_buffer = pulito;
+                    self.log_content = text_editor::Content::with_text(&self.build_log_buffer);
+                    self.log_content.perform(text_editor::Action::Move(
+                        text_editor::Motion::DocumentEnd,
+                    ));
+                }
+            }
+        }
     }
 
     pub(crate) fn tema_editor(&self) -> EditorTheme {
@@ -719,6 +879,7 @@ impl Telchar {
                 let aveva_menu = self.menu_editor.is_some()
                     || self.menu_pdf.is_some()
                     || self.menu_opzioni
+                    || self.menu_visualizza
                     || self.completamento.is_some();
                 self.chiudi_menu();
                 if !aveva_menu && self.ricerca.visibile {
@@ -1024,6 +1185,9 @@ impl Telchar {
                         BuildFlagField::InterpretaCommentiMagici => {
                             f.interpreta_commenti_magici = !f.interpreta_commenti_magici;
                         }
+                        BuildFlagField::ModalitaInterattivaBuild => {
+                            f.modalita_interattiva_build = !f.modalita_interattiva_build;
+                        }
                     }
                     state.modificata = true;
                 }
@@ -1152,6 +1316,83 @@ impl Telchar {
             Command::ReplaceAll => self.sostituisci_tutto(),
             Command::ReloadExternal => self.conflitto_ricarica(),
             Command::IgnoreExternal => self.conflitto_ignora(),
+            Command::ToggleMenuVisualizza => {
+                let aperto = self.menu_visualizza;
+                self.chiudi_menu();
+                self.menu_visualizza = !aperto;
+                Task::none()
+            }
+            Command::ToggleSyntaxWarnings => {
+                let nuovo_valore = !self.impostazioni.mostra_warning_sintassi;
+                self.impostazioni.mostra_warning_sintassi = nuovo_valore;
+                self.ricalcola_diagnostiche();
+                match settings_io::salva_mostra_warning_sintassi(
+                    self.config_globale.as_deref(),
+                    nuovo_valore,
+                ) {
+                    Ok(nuovo_toml) => {
+                        self.config_globale = Some(nuovo_toml);
+                        self.stato = if nuovo_valore {
+                            "Warning di sintassi attivati".into()
+                        } else {
+                            "Warning di sintassi nascosti".into()
+                        };
+                    }
+                    Err(err) => {
+                        self.stato = format!("Salvataggio preferenza warning fallito: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Command::ToggleBottomPanel => {
+                self.pannello_inferiore_aperto = !self.pannello_inferiore_aperto;
+                self.aggiorna_stato_streaming_build();
+                Task::none()
+            }
+            Command::SelectBottomTab(scheda) => {
+                self.pannello_inferiore_aperto = true;
+                self.scheda_inferiore = scheda;
+                self.aggiorna_stato_streaming_build();
+                if scheda == SchedaInferiore::Terminale
+                    && !self.terminale.attivo
+                    && self.terminale.generazione == 0
+                {
+                    return self.avvia_terminale();
+                }
+                Task::none()
+            }
+            Command::ToggleTerminal => {
+                if !self.terminale.attivo {
+                    self.pannello_inferiore_aperto = true;
+                    self.scheda_inferiore = SchedaInferiore::Terminale;
+                    self.aggiorna_stato_streaming_build();
+                    return self.avvia_terminale();
+                }
+                if !self.pannello_inferiore_aperto
+                    || self.scheda_inferiore != SchedaInferiore::Terminale
+                {
+                    self.pannello_inferiore_aperto = true;
+                    self.scheda_inferiore = SchedaInferiore::Terminale;
+                } else {
+                    self.pannello_inferiore_aperto = false;
+                }
+                self.aggiorna_stato_streaming_build();
+                Task::none()
+            }
+            Command::RestartTerminal => {
+                self.pannello_inferiore_aperto = true;
+                self.scheda_inferiore = SchedaInferiore::Terminale;
+                self.aggiorna_stato_streaming_build();
+                self.riavvia_terminale()
+            }
+            Command::StopTerminal => {
+                self.termina_terminale();
+                Task::none()
+            }
+            Command::ClearTerminal => {
+                self.pulisci_terminale();
+                Task::none()
+            }
         }
     }
 }

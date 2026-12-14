@@ -47,24 +47,36 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 
         let tema_editor = app.tema_editor();
 
-        // 2. Colonna centrale: Editor + divisore orizzontale + Terminale
-        let colonna_centrale = column![
-            container(editor::view(app))
-                .width(Fill)
-                .height(Length::Fixed(geo.altezza_editor))
-                .style(move |t| stile::contenitore_editor(t, &tema_editor)),
-            divisore_orizzontale(
-                Divisore::EditorTerminale,
-                attivo == Some(Divisore::EditorTerminale),
-                dimensione_corpo,
-            ),
-            container(log_panel::view(app))
-                .width(Fill)
-                .height(Length::Fixed(geo.altezza_terminale)),
-        ]
-        .spacing(0)
-        .width(Length::Fixed(geo.larghezza_editor))
-        .height(Fill);
+        // 2. Colonna centrale: Editor + divisore orizzontale + Pannello inferiore (se aperto)
+        let colonna_centrale = if app.pannello_inferiore_aperto {
+            column![
+                container(editor::view(app))
+                    .width(Fill)
+                    .height(Length::Fixed(geo.altezza_editor))
+                    .style(move |t| stile::contenitore_editor(t, &tema_editor)),
+                divisore_orizzontale(
+                    Divisore::EditorTerminale,
+                    attivo == Some(Divisore::EditorTerminale),
+                    dimensione_corpo,
+                ),
+                container(log_panel::view(app))
+                    .width(Fill)
+                    .height(Length::Fixed(geo.altezza_terminale)),
+            ]
+            .spacing(0)
+            .width(Length::Fixed(geo.larghezza_editor))
+            .height(Fill)
+        } else {
+            column![
+                container(editor::view(app))
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |t| stile::contenitore_editor(t, &tema_editor)),
+            ]
+            .spacing(0)
+            .width(Length::Fixed(geo.larghezza_editor))
+            .height(Fill)
+        };
 
         // 3. Divisore destro + Viewer PDF
         let colonna_pdf = container(pdf_viewer::view(app))
@@ -99,6 +111,15 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 
         if let Some(avviso) = &app.avviso_sovrascrittura_tema {
             strati.push(toolbar::modale_sovrascrittura_tema(avviso));
+        }
+
+        if app.menu_visualizza {
+            strati.push(toolbar::menu_visualizza_classico(
+                app.pannello_inferiore_aperto,
+                app.scheda_inferiore,
+                app.impostazioni.mostra_warning_sintassi,
+                app.mostra_outline,
+            ));
         }
 
         if app.menu_opzioni {

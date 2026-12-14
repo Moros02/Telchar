@@ -193,3 +193,22 @@ pub fn salva_build_options_globale(
     write_atomic(&percorso, &aggiornato).map_err(|e| e.to_string())?;
     Ok(aggiornato)
 }
+
+/// Aggiorna `mostra_warning_sintassi` nel file di configurazione globale `telchar.toml`
+/// preservando le altre impostazioni esistenti, e restituisce il nuovo contenuto TOML.
+pub fn salva_mostra_warning_sintassi(
+    globale_esistente: Option<&str>,
+    mostra: bool,
+) -> Result<String, String> {
+    let aggiornato = telchar_core::settings::aggiorna_mostra_warning_sintassi_in_toml(
+        globale_esistente,
+        mostra,
+    )
+    .map_err(|e| e.to_string())?;
+    let percorso = percorso_config_globale();
+    if let Some(cartella) = percorso.parent() {
+        std::fs::create_dir_all(cartella).map_err(|e| e.to_string())?;
+    }
+    write_atomic(&percorso, &aggiornato).map_err(|e| e.to_string())?;
+    Ok(aggiornato)
+}

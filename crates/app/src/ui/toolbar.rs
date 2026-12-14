@@ -1,5 +1,5 @@
 use super::stile;
-use crate::app::{AvvisoSovrascritturaTema, Message, Telchar};
+use crate::app::{AvvisoSovrascritturaTema, Message, SchedaInferiore, Telchar};
 use crate::command::Command;
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, mouse_area, pick_list, row, text,
@@ -79,6 +79,10 @@ pub fn barra_navigazione(app: &Telchar) -> Element<'_, Message> {
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::ToggleOutline)),
+        button(text("Visualizza").size(12))
+            .padding([2, 8])
+            .style(button::text)
+            .on_press(Message::Command(Command::ToggleMenuVisualizza)),
         button(text("Opzioni").size(12))
             .padding([2, 8])
             .style(button::text)
@@ -214,6 +218,110 @@ fn separatore_menu() -> Element<'static, Message> {
         .into()
 }
 
+
+fn voce_menu_visualizza(
+    etichetta: &'static str,
+    attivo: bool,
+    comando: Command,
+) -> Element<'static, Message> {
+    button(text(etichetta).size(12))
+        .padding([6, 12])
+        .width(Fill)
+        .style(move |t, s| stile::bottone_voce_menu(t, s, attivo))
+        .on_press(Message::Command(comando))
+        .into()
+}
+
+/// Menu classico a discesa sotto la voce "Visualizza" nella barra superiore.
+pub fn menu_visualizza_classico(
+    pannello_inferiore_aperto: bool,
+    scheda_inferiore: SchedaInferiore,
+    mostra_warning_sintassi: bool,
+    mostra_outline: bool,
+) -> Element<'static, Message> {
+    let scheda_output_attiva =
+        pannello_inferiore_aperto && scheda_inferiore == SchedaInferiore::Output;
+    let scheda_problemi_attiva =
+        pannello_inferiore_aperto && scheda_inferiore == SchedaInferiore::Problemi;
+    let scheda_terminale_attiva =
+        pannello_inferiore_aperto && scheda_inferiore == SchedaInferiore::Terminale;
+
+    let tendina_visualizza = container(
+        column![
+            voce_menu_visualizza(
+                if pannello_inferiore_aperto {
+                    "✓ Pannello inferiore (Ctrl+Shift+T)"
+                } else {
+                    "   Pannello inferiore (Ctrl+Shift+T)"
+                },
+                pannello_inferiore_aperto,
+                Command::ToggleBottomPanel,
+            ),
+            separatore_menu(),
+            voce_menu_visualizza(
+                if scheda_output_attiva {
+                    "✓ Scheda Output"
+                } else {
+                    "   Scheda Output"
+                },
+                scheda_output_attiva,
+                Command::SelectBottomTab(SchedaInferiore::Output),
+            ),
+            voce_menu_visualizza(
+                if scheda_problemi_attiva {
+                    "✓ Scheda Problemi"
+                } else {
+                    "   Scheda Problemi"
+                },
+                scheda_problemi_attiva,
+                Command::SelectBottomTab(SchedaInferiore::Problemi),
+            ),
+            voce_menu_visualizza(
+                if scheda_terminale_attiva {
+                    "✓ Scheda Terminale (Ctrl+`)"
+                } else {
+                    "   Scheda Terminale (Ctrl+`)"
+                },
+                scheda_terminale_attiva,
+                Command::SelectBottomTab(SchedaInferiore::Terminale),
+            ),
+            separatore_menu(),
+            voce_menu_visualizza(
+                if mostra_warning_sintassi {
+                    "✓ Mostra warning di sintassi"
+                } else {
+                    "   Mostra warning di sintassi"
+                },
+                mostra_warning_sintassi,
+                Command::ToggleSyntaxWarnings,
+            ),
+            separatore_menu(),
+            voce_menu_visualizza(
+                if mostra_outline {
+                    "✓ Barra laterale Outline"
+                } else {
+                    "   Barra laterale Outline"
+                },
+                mostra_outline,
+                Command::ToggleOutline,
+            ),
+        ]
+        .spacing(2)
+        .width(Length::Fixed(275.0)),
+    )
+    .padding(4)
+    .style(container::bordered_box);
+
+    let strato = container(tendina_visualizza)
+        .padding(padding_menu(Point::new(265.0, 30.0)))
+        .width(Fill)
+        .height(Fill);
+
+    mouse_area(strato)
+        .on_press(Message::Command(Command::CloseContextMenu))
+        .into()
+}
+
 /// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore, con voce
 /// "Compilazione..." e sottomenu laterale "Temi" che si apre a destra al passaggio del mouse.
 pub fn menu_opzioni_classico(
@@ -319,7 +427,7 @@ pub fn menu_opzioni_classico(
     }
 
     let strato = container(riga_menu)
-        .padding(padding_menu(Point::new(265.0, 30.0)))
+        .padding(padding_menu(Point::new(335.0, 30.0)))
         .width(Fill)
         .height(Fill);
 

@@ -20,6 +20,7 @@ pub enum Message {
     Build(BuildEventMsg),
     Pdf(PdfEventMsg),
     Lsp(LspEventMsg),
+    Terminale(TerminaleMessage),
     Layout(crate::ui::layout::LayoutMessage),
     /// Apre/chiude il pannello laterale "Temi" al passaggio del mouse nel menu "Opzioni".
     HoverMenuTemi(bool),
@@ -81,6 +82,10 @@ pub enum IoMessage {
 #[derive(Debug, Clone)]
 pub enum BuildEventMsg {
     Evento(BuildEvent),
+    /// Testo digitato nella barra di input `stdin` durante una build interattiva.
+    StdinInput(String),
+    /// Invio della riga corrente allo `stdin` del processo di compilazione.
+    InviaStdin,
 }
 
 #[derive(Debug, Clone)]
@@ -116,4 +121,26 @@ pub enum PdfEventMsg {
     InverseResult(Result<SourceLocation, SyncTexError>),
     /// Scadenza dell'overlay con il token con cui e' stato creato.
     OverlayScaduto(u64),
+}
+
+#[derive(Debug, Clone)]
+pub enum TerminaleEvent {
+    /// Frammento di output ricevuto da stdout/stderr della shell.
+    Output(String),
+    /// Il processo della shell e' terminato con eventuale codice di uscita.
+    Terminato(Option<i32>),
+    /// Errore nell'avvio o nell'esecuzione della shell.
+    Errore(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum TerminaleMessage {
+    /// Azione sull'area testuale read-only del terminale (selezione, copia, scorrimento).
+    Action(text_editor::Action),
+    /// Testo digitato nella riga di input comandi del terminale.
+    InputChanged(String),
+    /// Invio del comando corrente allo `stdin` della shell persistente.
+    InviaComando,
+    /// Evento asincrono dal processo shell con generazione per scartare stream superati.
+    Evento(u64, TerminaleEvent),
 }

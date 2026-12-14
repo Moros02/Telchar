@@ -112,6 +112,7 @@ pub struct CompilationFlags {
     pub sostituisci_variabili_ambiente: bool,
     pub mostra_log_su_errore: bool,
     pub interpreta_commenti_magici: bool,
+    pub modalita_interattiva_build: bool,
     pub mostra_stdout: StdoutPolicy,
     pub max_cicli_compilazione: u32,
 }
@@ -125,6 +126,7 @@ impl Default for CompilationFlags {
             sostituisci_variabili_ambiente: false,
             mostra_log_su_errore: true,
             interpreta_commenti_magici: true,
+            modalita_interattiva_build: false,
             mostra_stdout: StdoutPolicy::SoloComandiUtente,
             max_cicli_compilazione: 5,
         }
@@ -924,5 +926,14 @@ mod tests {
         ));
         opts.meta.compilatore_predefinito = "txs:///LuaVeloce".to_string();
         assert_eq!(opts.motore_dedotto(), Some(Engine::LuaLatex));
+    }
+
+    #[test]
+    fn modalita_interattiva_build_ha_default_false() {
+        let flags = CompilationFlags::default();
+        assert!(!flags.modalita_interattiva_build);
+
+        let parsed: BuildOptions = toml::from_str("").unwrap();
+        assert!(!parsed.opzioni.modalita_interattiva_build);
     }
 }
