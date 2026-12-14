@@ -85,6 +85,21 @@ pub fn salva_tema_permanente(theme_id: &str, canonical_toml: &str) -> Result<Pat
     Ok(destinazione)
 }
 
+/// Elimina un tema personalizzato dalla cartella permanente `<cartella di configurazione>/themes/<id>.toml`.
+pub fn elimina_tema_permanente(theme_id: &str) -> Result<(), String> {
+    let percorso = percorso_tema_permanente(theme_id);
+    if percorso.exists() {
+        std::fs::remove_file(&percorso).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Esporta un tema serializzato in `.toml` in qualsiasi percorso scelto dall'utente.
+pub async fn esporta_tema_su_file(path: PathBuf, canonical_toml: String) -> Result<PathBuf, String> {
+    write_atomic(&path, &canonical_toml).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
 /// Elenca i file e le sottocartelle della configurazione utente (inclusa `themes/`)
 /// come coppie `(percorso_relativo_archivio, percorso_assoluto_disco)` per la futura
 /// funzionalita' di esportazione completa delle impostazioni di Telchar.

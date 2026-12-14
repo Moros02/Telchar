@@ -39,7 +39,7 @@ pub use settings::{
 };
 pub use syntax::{CommandArgContext, DocumentZone, SyntaxContext};
 pub use theme::{
-    EditorSurfaceColors, EditorSyntaxColors, EditorTheme, RgbColor, RgbaColor,
+    EditorSurfaceColors, EditorSyntaxColors, EditorTheme, RgbColor, RgbaColor, TokenStyleFlags,
     THEME_SCHEMA_HEADER,
 };
 pub use theme_import::{

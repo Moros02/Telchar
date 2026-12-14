@@ -10,6 +10,7 @@ pub(crate) mod ricerca;
 mod schede;
 mod sidebar;
 pub mod stile;
+pub mod temi;
 mod toolbar;
 
 use crate::app::{Message, Telchar};
@@ -107,6 +108,10 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 
         if let Some(comp) = &app.finestra_compilazione {
             strati.push(compilazione::view(app, comp));
+        }
+
+        if let Some(temi_state) = &app.finestra_temi {
+            strati.push(temi::view(app, temi_state));
         }
 
         if let Some(avviso) = &app.avviso_sovrascrittura_tema {

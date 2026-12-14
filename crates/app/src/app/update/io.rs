@@ -171,8 +171,25 @@ impl Telchar {
                 Task::none()
             }
             IoMessage::CartellaImportScelta(None) => Task::none(),
-            
+
             IoMessage::TemaScelto(path) => self.gestisci_tema_scelto(path),
+
+            IoMessage::FileExportTemaScelto {
+                path: Some(destinazione),
+                toml,
+            } => Task::perform(
+                crate::settings_io::esporta_tema_su_file(destinazione, toml),
+                |res| Message::Io(IoMessage::TemaEsportato(res)),
+            ),
+            IoMessage::FileExportTemaScelto { path: None, .. } => Task::none(),
+            IoMessage::TemaEsportato(Ok(path)) => {
+                self.stato = format!("Tema esportato in {}", path.display());
+                Task::none()
+            }
+            IoMessage::TemaEsportato(Err(err)) => {
+                self.stato = format!("Esportazione tema fallita: {err}");
+                Task::none()
+            }
 
             IoMessage::CartellaExportScelta {
                 cartella: Some(dir),

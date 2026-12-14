@@ -410,13 +410,29 @@ pub fn menu_opzioni_classico(
             voci_temi = voci_temi.push(btn);
         }
 
+        let btn_personalizza = button(text("Personalizza temi...").size(12))
+            .padding([6, 12])
+            .width(Fill)
+            .style(|t, s| stile::bottone_voce_menu(t, s, false))
+            .on_press(Message::Command(Command::OpenThemeEditor));
+
         let btn_importa = button(text("Importa tema...").size(12))
             .padding([6, 12])
             .width(Fill)
             .style(|t, s| stile::bottone_voce_menu(t, s, false))
             .on_press(Message::Command(Command::ImportTheme));
 
-        voci_temi = voci_temi.push(separatore_menu()).push(btn_importa);
+        let btn_esporta = button(text("Esporta tema attivo...").size(12))
+            .padding([6, 12])
+            .width(Fill)
+            .style(|t, s| stile::bottone_voce_menu(t, s, false))
+            .on_press(Message::Command(Command::ExportActiveTheme));
+
+        voci_temi = voci_temi
+            .push(separatore_menu())
+            .push(btn_personalizza)
+            .push(btn_importa)
+            .push(btn_esporta);
 
         let tendina_temi = container(voci_temi)
             .padding(4)

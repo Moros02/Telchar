@@ -36,6 +36,115 @@ pub enum AdditionalPathField {
     ComandiPath,
 }
 
+/// Singolo elemento personalizzabile nell'editor dei temi (superfici e token sintattici).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemeElement {
+    // Superfici editor
+    SurfaceBackground,
+    SurfaceForeground,
+    SurfaceSelection,
+    SurfaceGutterForeground,
+    SurfaceBorder,
+    // Token sintattici LaTeX
+    Comment,
+    MathDelimiter,
+    MathText,
+    MathCommand,
+    EnvCommand,
+    EnvName,
+    StructureCommand,
+    Command,
+    LineBreak,
+    SpecialChar,
+    Braces,
+}
+
+impl ThemeElement {
+    /// Tutte le superfici dell'editor in ordine tabellare.
+    pub const SUPERFICI: [ThemeElement; 5] = [
+        Self::SurfaceBackground,
+        Self::SurfaceForeground,
+        Self::SurfaceSelection,
+        Self::SurfaceGutterForeground,
+        Self::SurfaceBorder,
+    ];
+
+    /// Tutti i token sintattici LaTeX in ordine tabellare.
+    pub const SINTASSI: [ThemeElement; 11] = [
+        Self::Comment,
+        Self::MathDelimiter,
+        Self::MathText,
+        Self::MathCommand,
+        Self::EnvCommand,
+        Self::EnvName,
+        Self::StructureCommand,
+        Self::Command,
+        Self::LineBreak,
+        Self::SpecialChar,
+        Self::Braces,
+    ];
+
+    /// Identificativo tecnico stile TeXstudio mostrato nella prima colonna.
+    pub const fn identificatore(self) -> &'static str {
+        match self {
+            Self::SurfaceBackground => "sfondo",
+            Self::SurfaceForeground => "testoNormale",
+            Self::SurfaceSelection => "selezione",
+            Self::SurfaceGutterForeground => "numeriRiga",
+            Self::SurfaceBorder => "bordoEditor",
+            Self::Comment => "commento",
+            Self::MathDelimiter => "delimitatore-matematica",
+            Self::MathText => "testo-matematico",
+            Self::MathCommand => "comando-matematica",
+            Self::EnvCommand => "comando-ambiente",
+            Self::EnvName => "ambiente",
+            Self::StructureCommand => "struttura",
+            Self::Command => "parolaChiave",
+            Self::LineBreak => "interruzioneRiga",
+            Self::SpecialChar => "carattereSpeciale",
+            Self::Braces => "parentesi",
+        }
+    }
+
+    /// Descrizione estesa mostrata nell'ispettore laterale.
+    pub const fn descrizione(self) -> &'static str {
+        match self {
+            Self::SurfaceBackground => "Sfondo principale dell'area di scrittura",
+            Self::SurfaceForeground => "Testo normale e stile predefinito del documento",
+            Self::SurfaceSelection => "Evidenziazione della selezione (supporta trasparenza Alpha)",
+            Self::SurfaceGutterForeground => "Numeri di riga nel margine sinistro (gutter)",
+            Self::SurfaceBorder => "Bordo del pannello editor",
+            Self::Comment => "Commenti LaTeX (% ...)",
+            Self::MathDelimiter => "Delimitatori matematici ($, $$, \\(, \\), \\[, \\])",
+            Self::MathText => "Testo, variabili e simboli in modalità matematica",
+            Self::MathCommand => "Comandi e macro all'interno dell'ambiente matematico",
+            Self::EnvCommand => "Comandi di apertura e chiusura ambiente (\\begin, \\end)",
+            Self::EnvName => "Nome dell'ambiente tra graffe ({equation}, {itemize}...)",
+            Self::StructureCommand => "Comandi strutturali e riferimenti (\\section, \\label, \\cite...)",
+            Self::Command => "Comandi LaTeX generici (\\textbf, \\emph, \\item...)",
+            Self::LineBreak => "Interruzione di riga esplicita (\\\\ e \\\\*)",
+            Self::SpecialChar => "Caratteri speciali e di allineamento (&, ~, #, ^, _, \\$, \\%)",
+            Self::Braces => "Parentesi graffe e quadre ({, }, [, ])",
+        }
+    }
+
+    /// Indica se l'elemento supporta gli attributi tipografici Grassetto (B) e Corsivo (I).
+    pub const fn supporta_stile_testo(self) -> bool {
+        !matches!(
+            self,
+            Self::SurfaceBackground
+                | Self::SurfaceSelection
+                | Self::SurfaceGutterForeground
+                | Self::SurfaceBorder
+        )
+    }
+
+    /// Indica se l'elemento utilizza un canale Alpha (RGBA).
+    pub const fn ha_alpha(self) -> bool {
+        matches!(self, Self::SurfaceSelection)
+    }
+}
+
 /// Unica porta per le azioni dell'utente: scorciatoie, toolbar e UI puntano agli stessi comandi.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -91,6 +200,43 @@ pub enum Command {
     CancelThemeOverwrite,
     /// Aggiorna la spunta "Non mostrare più questo avviso" nella modale di sovrascrittura tema.
     SetThemeOverwriteDontShowAgain(bool),
+
+    // --- personalizzazione temi (.toml) ---
+    /// Apre la finestra modale di personalizzazione dei temi.
+    OpenThemeEditor,
+    /// Chiude la finestra di personalizzazione temi scartando le modifiche non salvate.
+    CloseThemeEditor,
+    /// Salva il tema in `<config>/themes/<id>.toml`, lo attiva e mantiene aperta la modale.
+    ApplyThemeEditor,
+    /// Salva il tema in `<config>/themes/<id>.toml`, lo attiva e chiude la modale.
+    SaveAndCloseThemeEditor,
+    /// Ripristina l'intera bozza ai valori del tema base selezionato.
+    ResetThemeDraft,
+    /// Ripristina solo l'elemento selezionato ai valori del tema base.
+    ResetSelectedThemeElement,
+    /// Carica un altro tema esistente come base di modifica nella bozza.
+    SelectThemeBase(String),
+    /// Duplica la bozza corrente come nuovo tema personalizzato con nome e ID distinti.
+    DuplicateThemeDraft,
+    /// Elimina un tema personalizzato salvato su disco.
+    DeleteCustomTheme(String),
+    /// Aggiorna il nome visualizzato (e l'ID slug se non fisso) nella bozza.
+    UpdateThemeDraftName(String),
+    /// Seleziona una riga nella tabella dell'editor temi.
+    SelectThemeElement(ThemeElement),
+    /// Aggiorna il campo esadecimale `#RRGGBB` / `#RRGGBBAA` dell'elemento selezionato.
+    UpdateThemeElementHex(String),
+    /// Aggiorna i canali R, G, B, A dell'elemento selezionato dagli slider.
+    UpdateThemeElementChannel { r: u8, g: u8, b: u8, a: u8 },
+    /// Attiva/disattiva il grassetto (B) per un elemento testuale/sintattico.
+    ToggleThemeElementBold(ThemeElement),
+    /// Attiva/disattiva il corsivo (I) per un elemento testuale/sintattico.
+    ToggleThemeElementItalic(ThemeElement),
+    /// Esporta la bozza corrente in un file `.toml` tramite dialogo nativo.
+    ExportThemeDraft,
+    /// Esporta direttamente il tema attualmente attivo in un file `.toml`.
+    ExportActiveTheme,
+
     /// Apre `supersede.tcwl` nell'editor.
     EditSupersede,
     /// Apre `scores.tcwl` nell'editor.

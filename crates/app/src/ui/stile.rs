@@ -1,6 +1,6 @@
 use iced::widget::{button, container, text_editor};
 use iced::{Background, Border, Color, Shadow, Theme};
-use telchar_core::{EditorTheme, RgbColor, RgbaColor};
+use telchar_core::{EditorTheme, RgbColor, RgbaColor, TokenStyleFlags};
 use telchar_syntax::highlight::SyntaxTokenKind;
 
 /// Colore principale di barre, outline, terminale e cornice PDF (#34454C).
@@ -51,6 +51,25 @@ pub fn colore_token(tema: &EditorTheme, kind: SyntaxTokenKind) -> Color {
         SyntaxTokenKind::Comment => s.comment,
     };
     rgb_to_color(rgb)
+}
+
+/// Risolve gli attributi tipografici (`bold`, `italic`) di un token sintattico in base al tema.
+pub fn stile_token(tema: &EditorTheme, kind: SyntaxTokenKind) -> TokenStyleFlags {
+    let s = &tema.syntax_styles;
+    match kind {
+        SyntaxTokenKind::Text => s.text,
+        SyntaxTokenKind::MathText => s.math_text,
+        SyntaxTokenKind::MathDelimiter => s.math_delimiter,
+        SyntaxTokenKind::MathCommand => s.math_command,
+        SyntaxTokenKind::EnvCommand => s.env_command,
+        SyntaxTokenKind::EnvName => s.env_name,
+        SyntaxTokenKind::StructureCommand => s.structure_command,
+        SyntaxTokenKind::Command => s.command,
+        SyntaxTokenKind::LineBreak => s.line_break,
+        SyntaxTokenKind::SpecialChar => s.special_char,
+        SyntaxTokenKind::Braces => s.braces,
+        SyntaxTokenKind::Comment => s.comment,
+    }
 }
 
 pub fn contenitore_slate(_theme: &Theme) -> container::Style {

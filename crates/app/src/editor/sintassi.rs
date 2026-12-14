@@ -1,5 +1,6 @@
 use crate::ui::stile;
 use iced::advanced::text::highlighter::{Format, Highlighter};
+use iced::font::{Family, Style, Weight};
 use iced::widget::text_editor::{self, Action, Edit};
 use iced::{Color, Font};
 use std::ops::{Deref, Range};
@@ -11,13 +12,33 @@ use telchar_syntax::{SyntaxTree, TextEdit, TextPosition};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HighlightSpan {
     pub color: Color,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 impl HighlightSpan {
     pub fn to_format(self) -> Format<Font> {
+        let font = if self.bold || self.italic {
+            Some(Font {
+                family: Family::Monospace,
+                weight: if self.bold {
+                    Weight::Bold
+                } else {
+                    Weight::Normal
+                },
+                style: if self.italic {
+                    Style::Italic
+                } else {
+                    Style::Normal
+                },
+                ..Font::MONOSPACE
+            })
+        } else {
+            None
+        };
         Format {
             color: Some(self.color),
-            font: None,
+            font,
         }
     }
 }
@@ -85,10 +106,13 @@ impl Highlighter for LatexHighlighter {
         let evidenziati: Vec<(Range<usize>, HighlightSpan)> = spans
             .into_iter()
             .map(|span| {
+                let flags = stile::stile_token(tema, span.kind);
                 (
                     span.range,
                     HighlightSpan {
                         color: stile::colore_token(tema, span.kind),
+                        bold: flags.bold,
+                        italic: flags.italic,
                     },
                 )
             })

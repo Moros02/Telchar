@@ -83,3 +83,21 @@ pub async fn scegli_tema_da_importare() -> Option<PathBuf> {
         .await
         .map(|h| h.path().to_path_buf())
 }
+
+/// Dialogo per esportare un tema personalizzato in formato `.toml`.
+/// Accetta un `impl AsRef<str>` (`&str` o `String`) per consentire il passaggio owned nei future `'static`.
+pub async fn scegli_file_esporta_tema(nome_predefinito: impl AsRef<str>) -> Option<PathBuf> {
+    let path = rfd::AsyncFileDialog::new()
+        .add_filter("Tema Telchar", &["toml"])
+        .set_file_name(nome_predefinito.as_ref())
+        .save_file()
+        .await?
+        .path()
+        .to_path_buf();
+
+    Some(if path.extension().is_none() {
+        path.with_extension("toml")
+    } else {
+        path
+    })
+}

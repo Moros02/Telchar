@@ -15,7 +15,7 @@ pub enum ServerId {
 }
 
 use crate::command::{
-    self, AdditionalPathField, BuildFlagField, Command, MetaCommandField,
+    self, AdditionalPathField, BuildFlagField, Command, MetaCommandField, ThemeElement,
 };
 use crate::editor::cwl::CwlState;
 use crate::fs_logic::RegistroFs;
@@ -32,11 +32,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use telchar_build::{AuxFingerprint, BuildCanceller, CompileOutput};
 use telchar_core::cwl::RankedCandidate;
-use telchar_core::theme_import::{import_all_and_normalize, ThemeImportKind};
+use telchar_core::theme_import::{import_all_and_normalize, slugify_theme_id, ThemeImportKind};
 use telchar_core::{
     risolvi_catena, risolvi_comando_utente, BuildArtifacts, BuildOptions, CommandContext,
     CompletionCandidate, Diagnostic, EditorTheme, Engine, OutlineSymbol, Project, ResolvedStep,
-    Settings, SourceLocation, UserCommand,
+    RgbColor, RgbaColor, Settings, SourceLocation, TokenStyleFlags, UserCommand,
 };
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
@@ -170,6 +170,179 @@ pub struct AvvisoSovrascritturaTema {
 pub struct FinestraCompilazioneState {
     pub bozza: BuildOptions,
     pub modificata: bool,
+}
+
+/// Stato della schermata modale "Opzioni -> Personalizza temi".
+#[derive(Debug, Clone)]
+pub struct FinestraTemiState {
+    /// Bozza modificata in tempo reale (applicata all'editor come anteprima live).
+    pub bozza: EditorTheme,
+    /// Tema originale da cui e' partita la modifica (usato per il ripristino).
+    pub base: EditorTheme,
+    /// Riga attualmente selezionata nella tabella elementi/sintassi.
+    pub selezionato: ThemeElement,
+    /// Testo corrente nel campo esadecimale `#RRGGBB` / `#RRGGBBAA`.
+    pub hex_input: String,
+    /// `true` se `hex_input` rappresenta un colore valido.
+    pub hex_valido: bool,
+    /// `true` se ci sono modifiche non ancora salvate su disco.
+    pub modificata: bool,
+}
+
+impl FinestraTemiState {
+    pub fn da_tema(tema: EditorTheme, temi_esistenti: &[EditorTheme]) -> Self {
+        let base = tema.clone();
+        let mut bozza = tema;
+
+        // Se si parte da un tema predefinito compilato, prepara subito un ID e nome
+        // personalizzati affinche' i temi builtin restino sempre intatti.
+        if EditorTheme::is_builtin_id(&bozza.id) {
+            let nome_base = format!("{} (Personalizzato)", bozza.name);
+            let (id_unico, nome_unico) = genera_identita_univoca(&nome_base, temi_esistenti);
+            bozza.id = id_unico;
+            bozza.name = nome_unico;
+        }
+
+        let selezionato = ThemeElement::Comment;
+        let hex_input = colore_rgba_elemento(&bozza, selezionato).to_hex_string();
+        let hex_input = if selezionato.ha_alpha() {
+            hex_input
+        } else {
+            colore_rgb_elemento(&bozza, selezionato).to_hex_string()
+        };
+
+        Self {
+            bozza,
+            base,
+            selezionato,
+            hex_input,
+            hex_valido: true,
+            modificata: false,
+        }
+    }
+
+    pub fn sincronizza_hex_da_bozza(&mut self) {
+        self.hex_input = if self.selezionato.ha_alpha() {
+            colore_rgba_elemento(&self.bozza, self.selezionato).to_hex_string()
+        } else {
+            colore_rgb_elemento(&self.bozza, self.selezionato).to_hex_string()
+        };
+        self.hex_valido = true;
+    }
+}
+
+fn genera_identita_univoca(nome_desiderato: &str, esistenti: &[EditorTheme]) -> (String, String) {
+    let mut slug_base = slugify_theme_id(nome_desiderato);
+    if EditorTheme::is_builtin_id(&slug_base) {
+        slug_base.push_str("-custom");
+    }
+    if !esistenti.iter().any(|t| t.id == slug_base) {
+        return (slug_base, nome_desiderato.to_string());
+    }
+    let mut n = 2usize;
+    loop {
+        let candidato_id = format!("{slug_base}-{n}");
+        if !esistenti.iter().any(|t| t.id == candidato_id) && !EditorTheme::is_builtin_id(&candidato_id) {
+            return (candidato_id, format!("{nome_desiderato} {n}"));
+        }
+        n += 1;
+    }
+}
+
+pub(crate) fn colore_rgb_elemento(tema: &EditorTheme, el: ThemeElement) -> RgbColor {
+    match el {
+        ThemeElement::SurfaceBackground => tema.surface.background,
+        ThemeElement::SurfaceForeground => tema.surface.foreground,
+        ThemeElement::SurfaceSelection => RgbColor::new(
+            tema.surface.selection.r,
+            tema.surface.selection.g,
+            tema.surface.selection.b,
+        ),
+        ThemeElement::SurfaceGutterForeground => tema.surface.gutter_foreground,
+        ThemeElement::SurfaceBorder => tema.surface.border,
+        ThemeElement::Comment => tema.syntax.comment,
+        ThemeElement::MathDelimiter => tema.syntax.math_delimiter,
+        ThemeElement::MathText => tema.syntax.math_text,
+        ThemeElement::MathCommand => tema.syntax.math_command,
+        ThemeElement::EnvCommand => tema.syntax.env_command,
+        ThemeElement::EnvName => tema.syntax.env_name,
+        ThemeElement::StructureCommand => tema.syntax.structure_command,
+        ThemeElement::Command => tema.syntax.command,
+        ThemeElement::LineBreak => tema.syntax.line_break,
+        ThemeElement::SpecialChar => tema.syntax.special_char,
+        ThemeElement::Braces => tema.syntax.braces,
+    }
+}
+
+pub(crate) fn colore_rgba_elemento(tema: &EditorTheme, el: ThemeElement) -> RgbaColor {
+    if el == ThemeElement::SurfaceSelection {
+        tema.surface.selection
+    } else {
+        let rgb = colore_rgb_elemento(tema, el);
+        RgbaColor::new(rgb.r, rgb.g, rgb.b, 0xFF)
+    }
+}
+
+pub(crate) fn imposta_colore_elemento(tema: &mut EditorTheme, el: ThemeElement, rgba: RgbaColor) {
+    let rgb = RgbColor::new(rgba.r, rgba.g, rgba.b);
+    match el {
+        ThemeElement::SurfaceBackground => tema.surface.background = rgb,
+        ThemeElement::SurfaceForeground => tema.surface.foreground = rgb,
+        ThemeElement::SurfaceSelection => tema.surface.selection = rgba,
+        ThemeElement::SurfaceGutterForeground => tema.surface.gutter_foreground = rgb,
+        ThemeElement::SurfaceBorder => tema.surface.border = rgb,
+        ThemeElement::Comment => tema.syntax.comment = rgb,
+        ThemeElement::MathDelimiter => tema.syntax.math_delimiter = rgb,
+        ThemeElement::MathText => tema.syntax.math_text = rgb,
+        ThemeElement::MathCommand => tema.syntax.math_command = rgb,
+        ThemeElement::EnvCommand => tema.syntax.env_command = rgb,
+        ThemeElement::EnvName => tema.syntax.env_name = rgb,
+        ThemeElement::StructureCommand => tema.syntax.structure_command = rgb,
+        ThemeElement::Command => tema.syntax.command = rgb,
+        ThemeElement::LineBreak => tema.syntax.line_break = rgb,
+        ThemeElement::SpecialChar => tema.syntax.special_char = rgb,
+        ThemeElement::Braces => tema.syntax.braces = rgb,
+    }
+}
+
+pub(crate) fn stile_elemento(tema: &EditorTheme, el: ThemeElement) -> TokenStyleFlags {
+    match el {
+        ThemeElement::SurfaceForeground => tema.syntax_styles.text,
+        ThemeElement::Comment => tema.syntax_styles.comment,
+        ThemeElement::MathDelimiter => tema.syntax_styles.math_delimiter,
+        ThemeElement::MathText => tema.syntax_styles.math_text,
+        ThemeElement::MathCommand => tema.syntax_styles.math_command,
+        ThemeElement::EnvCommand => tema.syntax_styles.env_command,
+        ThemeElement::EnvName => tema.syntax_styles.env_name,
+        ThemeElement::StructureCommand => tema.syntax_styles.structure_command,
+        ThemeElement::Command => tema.syntax_styles.command,
+        ThemeElement::LineBreak => tema.syntax_styles.line_break,
+        ThemeElement::SpecialChar => tema.syntax_styles.special_char,
+        ThemeElement::Braces => tema.syntax_styles.braces,
+        _ => TokenStyleFlags::default(),
+    }
+}
+
+pub(crate) fn imposta_stile_elemento(
+    tema: &mut EditorTheme,
+    el: ThemeElement,
+    flags: TokenStyleFlags,
+) {
+    match el {
+        ThemeElement::SurfaceForeground => tema.syntax_styles.text = flags,
+        ThemeElement::Comment => tema.syntax_styles.comment = flags,
+        ThemeElement::MathDelimiter => tema.syntax_styles.math_delimiter = flags,
+        ThemeElement::MathText => tema.syntax_styles.math_text = flags,
+        ThemeElement::MathCommand => tema.syntax_styles.math_command = flags,
+        ThemeElement::EnvCommand => tema.syntax_styles.env_command = flags,
+        ThemeElement::EnvName => tema.syntax_styles.env_name = flags,
+        ThemeElement::StructureCommand => tema.syntax_styles.structure_command = flags,
+        ThemeElement::Command => tema.syntax_styles.command = flags,
+        ThemeElement::LineBreak => tema.syntax_styles.line_break = flags,
+        ThemeElement::SpecialChar => tema.syntax_styles.special_char = flags,
+        ThemeElement::Braces => tema.syntax_styles.braces = flags,
+        _ => {}
+    }
 }
 
 /// Scheda parcheggiata in background (`schede[scheda_attiva]` e' sempre un segnaposto).
@@ -339,6 +512,7 @@ pub struct Telchar {
     pub menu_visualizza: bool,
     pub avviso_sovrascrittura_tema: Option<AvvisoSovrascritturaTema>,
     pub finestra_compilazione: Option<FinestraCompilazioneState>,
+    pub finestra_temi: Option<FinestraTemiState>,
     pub ricerca: RicercaState,
 
     // --- progetto e file system ---
@@ -468,6 +642,7 @@ impl Telchar {
                 menu_visualizza: false,
                 avviso_sovrascrittura_tema: None,
                 finestra_compilazione: None,
+                finestra_temi: None,
                 ricerca: RicercaState::default(),
 
                 progetto: None,
@@ -636,6 +811,9 @@ impl Telchar {
     }
 
     pub(crate) fn tema_editor(&self) -> EditorTheme {
+        if let Some(state) = &self.finestra_temi {
+            return state.bozza.clone();
+        }
         self.impostazioni.active_theme()
     }
 
@@ -731,6 +909,57 @@ impl Telchar {
             Err(err) => {
                 self.stato = format!("Salvataggio tema fallito: {err}");
             }
+        }
+    }
+
+    fn salva_tema_personalizzato(&mut self, mut bozza: EditorTheme, chiudi: bool) {
+        let nome_pulito = bozza.name.trim();
+        if nome_pulito.is_empty() {
+            bozza.name = "Tema Personalizzato".to_string();
+        } else {
+            bozza.name = nome_pulito.to_string();
+        }
+
+        let mut id_finale = slugify_theme_id(&bozza.id);
+        if EditorTheme::is_builtin_id(&id_finale) {
+            id_finale.push_str("-custom");
+        }
+        bozza.id = id_finale.clone();
+
+        let toml_canonico = match bozza.to_native_toml() {
+            Ok(t) => t,
+            Err(err) => {
+                self.stato = format!("Serializzazione tema fallita: {err}");
+                return;
+            }
+        };
+
+        if let Err(err) = settings_io::salva_tema_permanente(&id_finale, &toml_canonico) {
+            self.stato = format!("Salvataggio tema fallito: {err}");
+            return;
+        }
+
+        let nome_tema = bozza.name.clone();
+        self.impostazioni.register_custom_themes(vec![bozza.clone()]);
+        self.impostazioni.editor_theme = id_finale.clone();
+
+        match settings_io::salva_tema_globale(self.config_globale.as_deref(), &id_finale) {
+            Ok(nuovo_toml) => {
+                self.config_globale = Some(nuovo_toml);
+                self.stato = format!("Tema «{nome_tema}» salvato e attivato");
+            }
+            Err(err) => {
+                self.stato = format!("Tema «{nome_tema}» salvato (config globale: {err})");
+            }
+        }
+
+        if chiudi {
+            self.finestra_temi = None;
+        } else if let Some(state) = &mut self.finestra_temi {
+            state.bozza = bozza.clone();
+            state.base = bozza;
+            state.modificata = false;
+            state.sincronizza_hex_da_bozza();
         }
     }
 
@@ -868,6 +1097,10 @@ impl Telchar {
             Command::PdfZoomIn => self.zoom_in(),
             Command::PdfZoomOut => self.zoom_out(),
             Command::CloseContextMenu => {
+                if self.finestra_temi.take().is_some() {
+                    self.stato = "Personalizzazione tema annullata".into();
+                    return Task::none();
+                }
                 if self.finestra_compilazione.take().is_some() {
                     self.stato = "Modifiche compilazione annullate".into();
                     return Task::none();
@@ -1274,6 +1507,222 @@ impl Telchar {
             Command::CancelThemeOverwrite => {
                 self.avviso_sovrascrittura_tema = None;
                 self.stato = "Importazione tema annullata".into();
+                Task::none()
+            }
+            Command::OpenThemeEditor => {
+                self.chiudi_menu();
+                let attivo = self.impostazioni.active_theme();
+                let tutti = self.impostazioni.available_themes();
+                self.finestra_temi = Some(FinestraTemiState::da_tema(attivo, &tutti));
+                Task::none()
+            }
+            Command::CloseThemeEditor => {
+                self.finestra_temi = None;
+                self.stato = "Modifiche tema annullate".into();
+                Task::none()
+            }
+            Command::ApplyThemeEditor => {
+                if let Some(bozza) = self.finestra_temi.as_ref().map(|s| s.bozza.clone()) {
+                    self.salva_tema_personalizzato(bozza, false);
+                }
+                Task::none()
+            }
+            Command::SaveAndCloseThemeEditor => {
+                if let Some(bozza) = self.finestra_temi.as_ref().map(|s| s.bozza.clone()) {
+                    self.salva_tema_personalizzato(bozza, true);
+                }
+                Task::none()
+            }
+            Command::ResetThemeDraft => {
+                if let Some(state) = &mut self.finestra_temi {
+                    let id_corrente = state.bozza.id.clone();
+                    let nome_corrente = state.bozza.name.clone();
+                    state.bozza = state.base.clone();
+                    if EditorTheme::is_builtin_id(&state.bozza.id) {
+                        state.bozza.id = id_corrente;
+                        state.bozza.name = nome_corrente;
+                    }
+                    state.modificata = true;
+                    state.sincronizza_hex_da_bozza();
+                }
+                Task::none()
+            }
+            Command::ResetSelectedThemeElement => {
+                if let Some(state) = &mut self.finestra_temi {
+                    let el = state.selezionato;
+                    let col_base = colore_rgba_elemento(&state.base, el);
+                    let stile_base = stile_elemento(&state.base, el);
+                    imposta_colore_elemento(&mut state.bozza, el, col_base);
+                    imposta_stile_elemento(&mut state.bozza, el, stile_base);
+                    state.modificata = true;
+                    state.sincronizza_hex_da_bozza();
+                }
+                Task::none()
+            }
+            Command::SelectThemeBase(id) => {
+                let tutti = self.impostazioni.available_themes();
+                if let Some(trovato) = self.impostazioni.find_theme(&id) {
+                    let sel_prec = self
+                        .finestra_temi
+                        .as_ref()
+                        .map(|s| s.selezionato)
+                        .unwrap_or(ThemeElement::Comment);
+                    let mut nuovo = FinestraTemiState::da_tema(trovato, &tutti);
+                    nuovo.selezionato = sel_prec;
+                    nuovo.sincronizza_hex_da_bozza();
+                    self.finestra_temi = Some(nuovo);
+                }
+                Task::none()
+            }
+            Command::DuplicateThemeDraft => {
+                let tutti = self.impostazioni.available_themes();
+                if let Some(state) = &mut self.finestra_temi {
+                    let nome_copia = format!("{} (Copia)", state.bozza.name.trim());
+                    let (id_unico, nome_unico) = genera_identita_univoca(&nome_copia, &tutti);
+                    state.bozza.id = id_unico;
+                    state.bozza.name = nome_unico;
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::DeleteCustomTheme(id) => {
+                if EditorTheme::is_builtin_id(&id) {
+                    return Task::none();
+                }
+                match settings_io::elimina_tema_permanente(&id) {
+                    Ok(()) => {
+                        self.impostazioni.custom_themes.retain(|t| t.id != id);
+                        if self.impostazioni.editor_theme == id {
+                            self.impostazioni.editor_theme = EditorTheme::DEFAULT_ID.to_string();
+                            if let Ok(nuovo_toml) = settings_io::salva_tema_globale(
+                                self.config_globale.as_deref(),
+                                EditorTheme::DEFAULT_ID,
+                            ) {
+                                self.config_globale = Some(nuovo_toml);
+                            }
+                        }
+                        let tutti = self.impostazioni.available_themes();
+                        self.finestra_temi = Some(FinestraTemiState::da_tema(
+                            self.impostazioni.active_theme(),
+                            &tutti,
+                        ));
+                        self.stato = format!("Tema «{id}» eliminato");
+                    }
+                    Err(err) => {
+                        self.stato = format!("Impossibile eliminare il tema: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Command::UpdateThemeDraftName(nuovo_nome) => {
+                let tutti = self.impostazioni.available_themes();
+                if let Some(state) = &mut self.finestra_temi {
+                    let era_nuovo_da_builtin = EditorTheme::is_builtin_id(&state.base.id);
+                    state.bozza.name = nuovo_nome.clone();
+                    if era_nuovo_da_builtin && !nuovo_nome.trim().is_empty() {
+                        let (id_unico, _) = genera_identita_univoca(nuovo_nome.trim(), &tutti);
+                        state.bozza.id = id_unico;
+                    }
+                    state.modificata = true;
+                }
+                Task::none()
+            }
+            Command::SelectThemeElement(el) => {
+                if let Some(state) = &mut self.finestra_temi {
+                    state.selezionato = el;
+                    state.sincronizza_hex_da_bozza();
+                }
+                Task::none()
+            }
+            Command::UpdateThemeElementHex(raw_hex) => {
+                if let Some(state) = &mut self.finestra_temi {
+                    state.hex_input = raw_hex.clone();
+                    let el = state.selezionato;
+                    let parsed = if el.ha_alpha() {
+                        RgbaColor::from_hex_str(&raw_hex)
+                    } else {
+                        RgbColor::from_hex_str(&raw_hex)
+                            .map(|rgb| RgbaColor::new(rgb.r, rgb.g, rgb.b, 0xFF))
+                    };
+                    match parsed {
+                        Ok(rgba) => {
+                            imposta_colore_elemento(&mut state.bozza, el, rgba);
+                            state.hex_valido = true;
+                            state.modificata = true;
+                        }
+                        Err(_) => {
+                            state.hex_valido = false;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Command::UpdateThemeElementChannel { r, g, b, a } => {
+                if let Some(state) = &mut self.finestra_temi {
+                    let el = state.selezionato;
+                    let rgba = RgbaColor::new(r, g, b, if el.ha_alpha() { a } else { 0xFF });
+                    imposta_colore_elemento(&mut state.bozza, el, rgba);
+                    state.modificata = true;
+                    state.sincronizza_hex_da_bozza();
+                }
+                Task::none()
+            }
+            Command::ToggleThemeElementBold(el) => {
+                if let Some(state) = &mut self.finestra_temi {
+                    if el.supporta_stile_testo() {
+                        let mut flags = stile_elemento(&state.bozza, el);
+                        flags.bold = !flags.bold;
+                        imposta_stile_elemento(&mut state.bozza, el, flags);
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::ToggleThemeElementItalic(el) => {
+                if let Some(state) = &mut self.finestra_temi {
+                    if el.supporta_stile_testo() {
+                        let mut flags = stile_elemento(&state.bozza, el);
+                        flags.italic = !flags.italic;
+                        imposta_stile_elemento(&mut state.bozza, el, flags);
+                        state.modificata = true;
+                    }
+                }
+                Task::none()
+            }
+            Command::ExportThemeDraft => {
+                if let Some(state) = &self.finestra_temi {
+                    let slug = slugify_theme_id(&state.bozza.id);
+                    let nome_file = format!("{slug}.toml");
+                    if let Ok(toml) = state.bozza.to_native_toml() {
+                        return Task::perform(
+                            crate::dialogs::scegli_file_esporta_tema(nome_file),
+                            move |path| {
+                                Message::Io(IoMessage::FileExportTemaScelto {
+                                    path,
+                                    toml: toml.clone(),
+                                })
+                            },
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Command::ExportActiveTheme => {
+                self.chiudi_menu();
+                let attivo = self.tema_editor();
+                let slug = slugify_theme_id(&attivo.id);
+                let nome_file = format!("{slug}.toml");
+                if let Ok(toml) = attivo.to_native_toml() {
+                    return Task::perform(
+                        crate::dialogs::scegli_file_esporta_tema(nome_file),
+                        move |path| {
+                            Message::Io(IoMessage::FileExportTemaScelto {
+                                path,
+                                toml: toml.clone(),
+                            })
+                        },
+                    );
+                }
                 Task::none()
             }
             Command::SwitchTab(i) => self.attiva_scheda(i),

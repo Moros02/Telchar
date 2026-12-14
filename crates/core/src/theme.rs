@@ -1,10 +1,7 @@
 //! Modello agnostico dei temi dell'editor di testo (senza dipendenze dalla GUI).
 //!
-//! Ogni tema definisce le superfici dell'editor e i colori dei token sintattici LaTeX
-//! secondo l'impostazione semantica di TeXstudio (`\begin`/`\end`, ambienti matematici,
-//! delimitatori `$`/`\[`, interruzioni `\\`, comandi strutturali, commenti).
-//! La struttura e' serializzabile in TOML/JSON per supportare temi predefiniti e
-//! importazione/conversione una tantum da temi esterni (es. VS Code).
+//! Ogni tema definisce le superfici dell'editor, i colori dei token sintattici LaTeX
+//! e gli attributi tipografici (grassetto/corsivo) per ciascun token, serializzabili in TOML.
 
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -243,6 +240,50 @@ impl<'de> Deserialize<'de> for RgbaColor {
     }
 }
 
+/// Attributi tipografici di un token sintattico (compatibili con font monospace fisso).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct TokenStyleFlags {
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+}
+
+impl TokenStyleFlags {
+    pub const fn new(bold: bool, italic: bool) -> Self {
+        Self { bold, italic }
+    }
+}
+
+/// Stili tipografici (grassetto/corsivo) per ciascuna categoria di token LaTeX.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EditorSyntaxStyles {
+    #[serde(default)]
+    pub text: TokenStyleFlags,
+    #[serde(default)]
+    pub math_delimiter: TokenStyleFlags,
+    #[serde(default)]
+    pub math_text: TokenStyleFlags,
+    #[serde(default)]
+    pub math_command: TokenStyleFlags,
+    #[serde(default)]
+    pub env_command: TokenStyleFlags,
+    #[serde(default)]
+    pub env_name: TokenStyleFlags,
+    #[serde(default)]
+    pub structure_command: TokenStyleFlags,
+    #[serde(default)]
+    pub command: TokenStyleFlags,
+    #[serde(default)]
+    pub line_break: TokenStyleFlags,
+    #[serde(default)]
+    pub special_char: TokenStyleFlags,
+    #[serde(default)]
+    pub braces: TokenStyleFlags,
+    #[serde(default)]
+    pub comment: TokenStyleFlags,
+}
+
 /// Colori delle superfici della finestra di scrittura (sfondo, testo, selezione, gutter).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditorSurfaceColors {
@@ -287,6 +328,8 @@ pub struct EditorTheme {
     pub name: String,
     pub surface: EditorSurfaceColors,
     pub syntax: EditorSyntaxColors,
+    #[serde(default)]
+    pub syntax_styles: EditorSyntaxStyles,
 }
 
 impl EditorTheme {
@@ -318,6 +361,7 @@ impl EditorTheme {
                 braces: RgbColor::from_hex_u32(0x5C6370),
                 comment: RgbColor::from_hex_u32(0x808080),
             },
+            syntax_styles: EditorSyntaxStyles::default(),
         }
     }
 
@@ -346,6 +390,7 @@ impl EditorTheme {
                 braces: RgbColor::from_hex_u32(0x808080),
                 comment: RgbColor::from_hex_u32(0x6A737D),
             },
+            syntax_styles: EditorSyntaxStyles::default(),
         }
     }
 
@@ -374,6 +419,7 @@ impl EditorTheme {
                 braces: RgbColor::from_hex_u32(0x8B949E),
                 comment: RgbColor::from_hex_u32(0x8B9BB0),
             },
+            syntax_styles: EditorSyntaxStyles::default(),
         }
     }
 
@@ -394,6 +440,11 @@ impl EditorTheme {
     /// Cerca tra i temi predefiniti per `id`.
     pub fn builtin_by_id(id: &str) -> Option<Self> {
         Self::builtin_themes().into_iter().find(|t| t.id == id)
+    }
+
+    /// Verifica se l'identificatore corrisponde a uno dei temi predefiniti compilati.
+    pub fn is_builtin_id(id: &str) -> bool {
+        Self::builtin_by_id(id).is_some()
     }
 
     /// Serializza il tema nel formato nativo TOML preceduto dalla riga di verifica schema.
@@ -427,13 +478,47 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_toml_tema_completo() {
-        let originale = EditorTheme::texstudio_classic();
+    fn roundtrip_toml_tema_completo_con_stili() {
+        let mut originale = EditorTheme::texstudio_classic();
+        originale.syntax_styles.structure_command = TokenStyleFlags::new(true, false);
+        originale.syntax_styles.comment = TokenStyleFlags::new(false, true);
+
         let serializzato = originale.to_native_toml().expect("serializzazione tema");
         assert!(serializzato.starts_with(THEME_SCHEMA_HEADER));
         let ripristinato: EditorTheme =
             toml::from_str(&serializzato).expect("deserializzazione tema");
         assert_eq!(originale, ripristinato);
+    }
+
+    #[test]
+    fn retrocompatibilita_toml_v1_senza_syntax_styles() {
+        let legacy = r##"# telchar-theme: v1
+id = "legacy-test"
+name = "Legacy Test"
+
+[surface]
+background = "#FFFFFF"
+foreground = "#000000"
+selection = "#B5D5FF99"
+gutter_foreground = "#6E7781"
+border = "#D0D7DE"
+
+[syntax]
+math_delimiter = "#B00000"
+math_text = "#008000"
+math_command = "#006644"
+env_command = "#0000CC"
+env_name = "#0055AA"
+structure_command = "#800080"
+command = "#005580"
+line_break = "#D03000"
+special_char = "#C04000"
+braces = "#5C6370"
+comment = "#808080"
+"##;
+        let parsed = EditorTheme::from_native_toml(legacy).expect("parsing tema legacy");
+        assert_eq!(parsed.id, "legacy-test");
+        assert_eq!(parsed.syntax_styles, EditorSyntaxStyles::default());
     }
 
     #[test]

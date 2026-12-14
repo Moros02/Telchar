@@ -65,6 +65,13 @@ pub enum IoMessage {
     },
     /// File tema selezionato dal dialogo "Importa tema...".
     TemaScelto(Option<PathBuf>),
+    /// Percorso scelto per esportare un tema in formato `.toml`.
+    FileExportTemaScelto {
+        path: Option<PathBuf>,
+        toml: String,
+    },
+    /// Esito della scrittura su disco del tema esportato.
+    TemaEsportato(Result<PathBuf, String>),
     /// Evento del file system (`notify`).
     Fs(FsEvent),
     /// Scadenza del debounce degli eventi per percorso, con il token con cui e' stata programmata.
