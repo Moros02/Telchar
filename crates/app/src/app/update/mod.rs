@@ -5,5 +5,6 @@ mod io;
 mod lsp;
 mod pdf;
 mod ricerca;
+mod keybindings;
 mod schede;
 mod terminale;

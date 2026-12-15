@@ -3,7 +3,7 @@ use super::stile;
 use super::toolbar::strato_menu_voci;
 use super::{ricerca, schede};
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
-use crate::command::Command;
+use crate::command::{self, Command, EditorKeyOutcome};
 use crate::editor::metriche;
 use crate::editor::sintassi::LatexHighlighter;
 use iced::keyboard::{key::Named, Key};
@@ -14,6 +14,7 @@ use iced::widget::{
     container, mouse_area, responsive, row, scrollable, text, text_editor, Column, Stack,
 };
 use iced::{Element, Fill, Font, Padding};
+use telchar_core::KeybindingMap;
 
 fn comando(c: Command) -> Option<Binding<Message>> {
     Some(Binding::Custom(Message::Command(c)))
@@ -30,7 +31,15 @@ fn e_tasto_spazio(key: &Key) -> bool {
 /// - Con il popup aperto: `Su`/`Giù` scorrono, `Invio`/`Tab` confermano, `Esc` chiude.
 /// - Con l'editor a fuoco, `Esc` di iced si limita a toglierlo dal fuoco e l'evento non arriva
 ///   alla subscription globale: qui lo si accompagna con la chiusura dei menu contestuali.
-fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding<Message>> {
+/// - Quando la finestra modale delle scorciatoie (`modale_keybindings_aperta`) e' chiusa,
+///   interroga `command::risolvi_per_editor` sul `KeybindingMap` attivo per instradare le azioni
+///   classiche dell'editor (`EditorKeyAction`) o bloccare l'inserimento per i comandi globali.
+fn tasto_editor(
+    premuto: KeyPress,
+    completamento_aperto: bool,
+    modale_keybindings_aperta: bool,
+    keybinding_map: &KeybindingMap,
+) -> Option<Binding<Message>> {
     if premuto.status == Status::Focused {
         // Ctrl+Spazio (non AltGr, che su Windows e' Ctrl+Alt).
         if e_tasto_spazio(&premuto.key)
@@ -62,6 +71,20 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
             }
             _ => {}
         }
+
+        if !modale_keybindings_aperta {
+            match command::risolvi_per_editor(&premuto.key, premuto.modifiers, keybinding_map) {
+                EditorKeyOutcome::ExecuteEditor(act) => {
+                    return Some(Binding::Custom(Message::Editor(
+                        EditorMessage::KeyAction(act),
+                    )));
+                }
+                EditorKeyOutcome::ExecuteGlobal(cmd) => {
+                    return comando(cmd);
+                }
+                EditorKeyOutcome::Passthrough => {}
+            }
+        }
     }
     Binding::from_key_press(premuto)
 }
@@ -77,6 +100,7 @@ fn tasto_editor(premuto: KeyPress, completamento_aperto: bool) -> Option<Binding
 /// strati sopra l'editor.
 pub fn view(app: &Telchar) -> Element<'_, Message> {
     let completamento_aperto = app.completamento.is_some();
+    let modale_keybindings_aperta = app.finestra_keybindings.is_some();
     let tema_editor = app.tema_editor();
 
     let editor_con_gutter = responsive(move |size| {
@@ -101,9 +125,17 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 
         let tema_stile = tema_editor.clone();
         let tema_highlight = tema_editor.clone();
+        let kb_map = app.mappa_keybindings();
         let editor = text_editor(&app.contenuto)
             .on_action(|a| Message::Editor(EditorMessage::Action(a)))
-            .key_binding(move |premuto| tasto_editor(premuto, completamento_aperto))
+            .key_binding(move |premuto| {
+                tasto_editor(
+                    premuto,
+                    completamento_aperto,
+                    modale_keybindings_aperta,
+                    &kb_map,
+                )
+            })
             .font(Font::MONOSPACE)
             .padding(metriche::PADDING_EDITOR)
             .wrapping(Wrapping::WordOrGlyph)
@@ -163,7 +195,13 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::history::EditorKeyAction;
     use iced::keyboard::Modifiers;
+    use std::collections::BTreeMap;
+
+    fn mappa_predefinita() -> KeybindingMap {
+        KeybindingMap::from_overrides(&BTreeMap::new())
+    }
 
     fn tasto(key: Key, status: Status) -> KeyPress {
         KeyPress {
@@ -180,7 +218,13 @@ mod tests {
 
     #[test]
     fn esc_con_editor_a_fuoco_toglie_il_fuoco_e_chiude_i_menu() {
-        let r = tasto_editor(tasto(Key::Named(Named::Escape), Status::Focused), false);
+        let map = mappa_predefinita();
+        let r = tasto_editor(
+            tasto(Key::Named(Named::Escape), Status::Focused),
+            false,
+            false,
+            &map,
+        );
         match r {
             Some(Binding::Sequence(v)) => {
                 assert_eq!(v.len(), 2);
@@ -196,17 +240,31 @@ mod tests {
 
     #[test]
     fn esc_con_popup_aperto_chiude_solo_il_popup() {
-        let r = tasto_editor(tasto(Key::Named(Named::Escape), Status::Focused), true);
+        let map = mappa_predefinita();
+        let r = tasto_editor(
+            tasto(Key::Named(Named::Escape), Status::Focused),
+            true,
+            false,
+            &map,
+        );
         assert!(e_comando(r, Command::CloseContextMenu));
     }
 
     #[test]
     fn esc_senza_fuoco_non_e_gestito_dall_editor() {
-        assert!(tasto_editor(tasto(Key::Named(Named::Escape), Status::Active), false).is_none());
+        let map = mappa_predefinita();
+        assert!(tasto_editor(
+            tasto(Key::Named(Named::Escape), Status::Active),
+            false,
+            false,
+            &map
+        )
+        .is_none());
     }
 
     #[test]
     fn un_carattere_si_inserisce_come_prima() {
+        let map = mappa_predefinita();
         let premuto = KeyPress {
             key: Key::Character("a".into()),
             modifiers: Modifiers::default(),
@@ -214,14 +272,22 @@ mod tests {
             status: Status::Focused,
         };
         assert!(matches!(
-            tasto_editor(premuto, false),
+            tasto_editor(premuto, false, false, &map),
             Some(Binding::Insert('a'))
         ));
     }
 
     #[test]
     fn frecce_e_invio_navigano_il_popup() {
-        let f = |k: Named| tasto_editor(tasto(Key::Named(k), Status::Focused), true);
+        let map = mappa_predefinita();
+        let f = |k: Named| {
+            tasto_editor(
+                tasto(Key::Named(k), Status::Focused),
+                true,
+                false,
+                &map,
+            )
+        };
         assert!(e_comando(f(Named::ArrowDown), Command::CompletionNext));
         assert!(e_comando(f(Named::ArrowUp), Command::CompletionPrev));
         assert!(e_comando(f(Named::Enter), Command::CompletionAccept));
@@ -230,14 +296,26 @@ mod tests {
 
     #[test]
     fn senza_popup_invio_e_frecce_restano_di_iced() {
-        let invio = tasto_editor(tasto(Key::Named(Named::Enter), Status::Focused), false);
+        let map = mappa_predefinita();
+        let invio = tasto_editor(
+            tasto(Key::Named(Named::Enter), Status::Focused),
+            false,
+            false,
+            &map,
+        );
         assert!(matches!(invio, Some(Binding::Enter)));
-        let giu = tasto_editor(tasto(Key::Named(Named::ArrowDown), Status::Focused), false);
+        let giu = tasto_editor(
+            tasto(Key::Named(Named::ArrowDown), Status::Focused),
+            false,
+            false,
+            &map,
+        );
         assert!(!e_comando(giu, Command::CompletionNext));
     }
 
     #[test]
     fn ctrl_spazio_come_carattere_e_ctrl_alt_spazio() {
+        let map = mappa_predefinita();
         let carattere = KeyPress {
             key: Key::Character(" ".into()),
             modifiers: Modifiers::COMMAND,
@@ -245,7 +323,7 @@ mod tests {
             status: Status::Focused,
         };
         assert!(e_comando(
-            tasto_editor(carattere, false),
+            tasto_editor(carattere, false, false, &map),
             Command::TriggerCompletion
         ));
         let altgr = KeyPress {
@@ -255,13 +333,14 @@ mod tests {
             status: Status::Focused,
         };
         assert!(!e_comando(
-            tasto_editor(altgr, false),
+            tasto_editor(altgr, false, false, &map),
             Command::TriggerCompletion
         ));
     }
 
     #[test]
     fn ctrl_spazio_apre_il_completamento() {
+        let map = mappa_predefinita();
         let premuto = KeyPress {
             key: Key::Named(Named::Space),
             modifiers: Modifiers::COMMAND,
@@ -269,8 +348,45 @@ mod tests {
             status: Status::Focused,
         };
         assert!(e_comando(
-            tasto_editor(premuto, false),
+            tasto_editor(premuto, false, false, &map),
             Command::TriggerCompletion
+        ));
+    }
+
+    #[test]
+    fn scorciatoie_editor_e_comandi_globali_risolti_dinamicamente() {
+        let map = mappa_predefinita();
+        let ctrl_z = KeyPress {
+            key: Key::Character("z".into()),
+            modifiers: Modifiers::COMMAND,
+            text: None,
+            status: Status::Focused,
+        };
+        assert!(matches!(
+            tasto_editor(ctrl_z.clone(), false, false, &map),
+            Some(Binding::Custom(Message::Editor(
+                EditorMessage::KeyAction(EditorKeyAction::Undo)
+            )))
+        ));
+
+        // Con la modale keybindings aperta non intercetta nel text_editor
+        assert!(!matches!(
+            tasto_editor(ctrl_z, false, true, &map),
+            Some(Binding::Custom(Message::Editor(
+                EditorMessage::KeyAction(EditorKeyAction::Undo)
+            )))
+        ));
+
+        // Comando globale (Ctrl+S): viene consumato con sequence vuota per evitare inserimenti
+        let ctrl_s = KeyPress {
+            key: Key::Character("s".into()),
+            modifiers: Modifiers::COMMAND,
+            text: None,
+            status: Status::Focused,
+        };
+        assert!(e_comando(
+            tasto_editor(ctrl_s, false, false, &map),
+            Command::Save
         ));
     }
 }

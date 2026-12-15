@@ -105,6 +105,7 @@ impl Telchar {
         // Parcheggia il buffer attivo in `schede[a]`...
         std::mem::swap(&mut self.contenuto, &mut self.schede[a].contenuto);
         std::mem::swap(&mut self.syntax, &mut self.schede[a].syntax);
+        std::mem::swap(&mut self.undo_history, &mut self.schede[a].undo_history);
         self.schede[a].modificato = self.modificato;
         self.schede[a].path = self.file_corrente.clone();
         self.schede[a].scroll_y = self
@@ -116,6 +117,7 @@ impl Telchar {
         // ...e carica quello di destinazione.
         std::mem::swap(&mut self.contenuto, &mut self.schede[i].contenuto);
         std::mem::swap(&mut self.syntax, &mut self.schede[i].syntax);
+        std::mem::swap(&mut self.undo_history, &mut self.schede[i].undo_history);
         self.modificato = self.schede[i].modificato;
         self.file_corrente = self.schede[i].path.clone();
         self.scheda_attiva = i;
@@ -197,6 +199,7 @@ impl Telchar {
         self.chiusura_pendente = None;
         self.contenuto = text_editor::Content::with_text(&self.template);
         crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
+        self.undo_history.clear();
         self.file_corrente = None;
         self.modificato = true;
         self.conflitti.clear();
@@ -294,6 +297,7 @@ impl Telchar {
             // Sostituisce il documento senza nome ancora intatto.
             self.contenuto = text_editor::Content::with_text(&testo);
             crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
+            self.undo_history.clear();
             self.file_corrente = Some(path.clone());
             self.modificato = false;
             // Il documento senza nome presso il server non serve piu'.

@@ -1,11 +1,12 @@
+use super::finestra::{finestra_flottante, FinestraId};
 use super::stile;
 use crate::app::{AvvisoSovrascritturaTema, Message, SchedaInferiore, Telchar};
 use crate::command::Command;
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, mouse_area, pick_list, row, text,
-    Column, Row, Space,
+    Column, Row, Space, Stack,
 };
-use iced::{Alignment, Background, Color, Element, Fill, Length, Padding, Point};
+use iced::{Alignment, Background, Color, Element, Fill, Length, Padding, Point, Size};
 use telchar_core::{EditorTheme, Engine};
 
 /// Padding che porta l'angolo in alto a sinistra di un elemento nel punto `p`
@@ -218,7 +219,6 @@ fn separatore_menu() -> Element<'static, Message> {
         .into()
 }
 
-
 fn voce_menu_visualizza(
     etichetta: &'static str,
     attivo: bool,
@@ -323,7 +323,8 @@ pub fn menu_visualizza_classico(
 }
 
 /// Menu classico a discesa sotto la voce "Opzioni" nella barra superiore, con voce
-/// "Compilazione..." e sottomenu laterale "Temi" che si apre a destra al passaggio del mouse.
+/// "Compilazione...", "Scorciatoie da tastiera..." e sottomenu laterale "Temi"
+/// che si apre a destra al passaggio del mouse.
 pub fn menu_opzioni_classico(
     lock_scores: bool,
     menu_temi_aperto: bool,
@@ -355,6 +356,7 @@ pub fn menu_opzioni_classico(
     let tendina_opzioni = container(
         column![
             voce_menu_standard("Compilazione...", Command::OpenBuildOptions),
+            voce_menu_standard("Scorciatoie da tastiera...", Command::OpenKeybindings),
             voce_temi,
             separatore_menu(),
             voce_menu_standard(
@@ -452,14 +454,15 @@ pub fn menu_opzioni_classico(
         .into()
 }
 
-/// Finestra modale di conferma sovrascrittura quando si importa un tema gia' esistente
+/// Finestra flottante di conferma sovrascrittura quando si importa un tema gia' esistente
 /// nella cartella permanente dei temi, con spunta "Non mostrare più questo avviso".
-pub fn modale_sovrascrittura_tema(
-    avviso: &AvvisoSovrascritturaTema,
-) -> Element<'static, Message> {
+pub fn modale_sovrascrittura_tema<'a>(
+    avviso: &'a AvvisoSovrascritturaTema,
+    viewport: Size,
+) -> Element<'a, Message> {
     let descrizione = format!(
-        "Esiste già un tema salvato con identificativo «{}» («{}»). Vuoi sovrascrivere il file esistente?",
-        avviso.tema.id, avviso.tema.name
+        "Esiste già un tema salvato con identificativo «{}» («{}»). Vuoi sovrascrivere il file {}.toml esistente?",
+        avviso.tema.id, avviso.tema.name, avviso.tema.id
     );
 
     let spunta = checkbox("Non mostrare più questo avviso", avviso.non_mostrare_piu)
@@ -478,34 +481,44 @@ pub fn modale_sovrascrittura_tema(
             .on_press(Message::Command(Command::ConfirmThemeOverwrite)),
     ]
     .spacing(8)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .width(Fill);
 
-    let scheda = container(
+    let contenuto = container(
         column![
-            text("Sovrascrittura tema esistente")
-                .size(14)
-                .color(stile::TESTO_CHIARO),
             text(descrizione).size(12).color(stile::TESTO_CHIARO),
             spunta,
+            Space::new(Fill, Fill),
             bottoni,
         ]
         .spacing(12)
-        .width(Length::Fixed(420.0)),
+        .width(Fill)
+        .height(Fill),
     )
     .padding(16)
-    .style(container::bordered_box);
+    .width(Fill)
+    .height(Fill);
 
-    let sfondo = container(scheda)
-        .width(Fill)
-        .height(Fill)
-        .center_x(Fill)
-        .center_y(Fill)
-        .style(|_t| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
-            ..container::Style::default()
-        });
+    let finestra = finestra_flottante(
+        FinestraId::AvvisoTema,
+        "Sovrascrittura tema esistente",
+        &avviso.finestra,
+        viewport,
+        Message::Command(Command::CancelThemeOverwrite),
+        Message::Finestra,
+        contenuto,
+    );
 
-    mouse_area(sfondo)
-        .on_press(Message::Command(Command::CancelThemeOverwrite))
-        .into()
+    let sfondo = mouse_area(
+        container(Space::new(Fill, Fill))
+            .width(Fill)
+            .height(Fill)
+            .style(|_t| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+                ..container::Style::default()
+            }),
+    )
+    .on_press(Message::Finestra(super::finestra::FinestraMessage::AssorbiClick));
+
+    Stack::with_children(vec![sfondo.into(), finestra]).into()
 }

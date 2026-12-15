@@ -12,11 +12,13 @@
 //! La dimensione/il font dell'editor NON sono impostazioni (invariante I6).
 
 use crate::build_options::BuildOptions;
+use crate::keybindings::{descriptor_by_id, KeyStrokeSpec};
 use crate::paths::resolve_in;
 use crate::profile::{BuildProfile, Engine, Preset};
 use crate::project::MagicComments;
 use crate::theme::EditorTheme;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +38,8 @@ pub struct Settings {
     pub warn_theme_overwrite: bool,
     /// Se `true`, mostra i warning di sintassi provenienti dal server LSP nel pannello Problemi.
     pub mostra_warning_sintassi: bool,
+    /// Override personalizzati delle scorciatoie da tastiera (`None` = scorciatoia rimossa).
+    pub keybindings: BTreeMap<String, Option<KeyStrokeSpec>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +74,7 @@ pub struct SettingsFile {
     pub themes: Vec<EditorTheme>,
     pub warn_theme_overwrite: Option<bool>,
     pub mostra_warning_sintassi: Option<bool>,
+    pub keybindings: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -189,6 +194,40 @@ pub fn aggiorna_build_options_in_toml(
         .map_err(|e| SettingsError::Parse(e.to_string().replace('\n', " ")))
 }
 
+/// Aggiorna (o inserisce) la sezione `[keybindings]` in un testo TOML esistente
+/// preservando tutte le altre impostazioni.
+///
+/// Il valore `""` (stringa vuota) rappresenta la rimozione esplicita della scorciatoia
+/// predefinita (`None`), distinguendola dall'assenza della chiave (che eredita il default).
+pub fn aggiorna_keybindings_in_toml(
+    contenuto_toml: &str,
+    overrides: &BTreeMap<String, Option<KeyStrokeSpec>>,
+) -> Result<String, String> {
+    let mut tabella: toml::Table = if contenuto_toml.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(contenuto_toml)
+            .map_err(|e| format!("TOML non valido: {}", e.to_string().replace('\n', " ")))?
+    };
+
+    if overrides.is_empty() {
+        tabella.remove("keybindings");
+    } else {
+        let mut kb_table = toml::Table::new();
+        for (id, spec) in overrides {
+            let valore = match spec {
+                Some(s) => s.to_string(),
+                None => String::new(),
+            };
+            kb_table.insert(id.clone(), toml::Value::String(valore));
+        }
+        tabella.insert("keybindings".to_string(), toml::Value::Table(kb_table));
+    }
+
+    toml::to_string_pretty(&tabella)
+        .map_err(|e| format!("TOML non valido: {}", e.to_string().replace('\n', " ")))
+}
+
 // ----------------------------------------------------------------------------- applicazione
 
 fn risolvi(base: Option<&Path>, p: &Path) -> PathBuf {
@@ -252,6 +291,7 @@ impl Settings {
             custom_themes: Vec::new(),
             warn_theme_overwrite: true,
             mostra_warning_sintassi: true,
+            keybindings: BTreeMap::new(),
         }
     }
 
@@ -382,6 +422,29 @@ impl Settings {
         if let Some(mostra_warning) = file.mostra_warning_sintassi {
             self.mostra_warning_sintassi = mostra_warning;
         }
+        if let Some(kb) = file.keybindings {
+            for (id_raw, raw_stroke) in kb {
+                let id = id_raw.trim().to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                let s = raw_stroke.trim();
+                if s.is_empty() {
+                    self.keybindings.insert(id, None);
+                } else {
+                    match KeyStrokeSpec::parse(s) {
+                        Ok(spec) => {
+                            self.keybindings.insert(id, Some(spec));
+                        }
+                        Err(err) => {
+                            avvisi.push(format!(
+                                "keybinding «{id}»: combinazione «{s}» non valida ({err})"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         avvisi
     }
 
@@ -406,6 +469,16 @@ impl Settings {
         }
         if self.build_options.opzioni.max_cicli_compilazione == 0 {
             self.build_options.opzioni.max_cicli_compilazione = 1;
+        }
+        let mut sconosciuti = Vec::new();
+        for id in self.keybindings.keys() {
+            if descriptor_by_id(id).is_none() {
+                sconosciuti.push(id.clone());
+            }
+        }
+        for id in sconosciuti {
+            self.keybindings.remove(&id);
+            avvisi.push(format!("keybinding sconosciuto «{id}»: ignorato"));
         }
         avvisi
     }
@@ -487,5 +560,32 @@ mod tests {
         assert!(avvisi.is_empty(), "{avvisi:?}");
         assert_eq!(s.editor_theme, "texstudio-dark");
         assert!(!s.mostra_warning_sintassi);
+    }
+
+    #[test]
+    fn roundtrip_toml_keybindings_e_validazione() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "file.new".to_string(),
+            Some(KeyStrokeSpec::parse("Ctrl+Alt+N").unwrap()),
+        );
+        overrides.insert("file.close_tab".to_string(), None);
+
+        let iniziale = "editor_theme = \"texstudio-dark\"\n";
+        let aggiornato = aggiorna_keybindings_in_toml(iniziale, &overrides).unwrap();
+        let (s, avvisi) = Settings::layered(Some(&aggiornato), None, None);
+        assert!(avvisi.is_empty(), "{avvisi:?}");
+        assert_eq!(s.editor_theme, "texstudio-dark");
+        assert_eq!(s.keybindings, overrides);
+
+        // Verifica ignoranza chiavi sconosciute / invalide con avvisi non fatali
+        let sporco = r#"
+[keybindings]
+"azione.inesistente" = "Ctrl+Q"
+"file.save" = "ModificatoreSconosciuto+S"
+"#;
+        let (s2, avvisi2) = Settings::layered(Some(sporco), None, None);
+        assert_eq!(avvisi2.len(), 2);
+        assert!(s2.keybindings.is_empty());
     }
 }

@@ -2,12 +2,15 @@ use super::ServerId;
 use crate::command::Command;
 use crate::fs_logic::FsEvent;
 use crate::io::IoError;
+use crate::ui::finestra::FinestraMessage;
 use iced::widget::{scrollable, text_editor};
-use iced::Point;
+use iced::{Point, Size};
 use std::path::PathBuf;
 use std::sync::Arc;
 use telchar_build::{BuildEvent, BuildId};
-use telchar_core::{BuildArtifacts, PdfLocation, SourceLocation};
+use telchar_core::{
+    BuildArtifacts, KeyStrokeSpec, KeybindingCategory, PdfLocation, SourceLocation,
+};
 use telchar_lsp::LspEvent;
 use telchar_pdf::PdfEvent;
 use telchar_synctex::SyncTexError;
@@ -21,9 +24,28 @@ pub enum Message {
     Pdf(PdfEventMsg),
     Lsp(LspEventMsg),
     Terminale(TerminaleMessage),
+    Keybindings(KeybindingsMessage),
     Layout(crate::ui::layout::LayoutMessage),
+    Finestra(FinestraMessage),
+    FinestraRidimensionata(Size),
     /// Apre/chiude il pannello laterale "Temi" al passaggio del mouse nel menu "Opzioni".
     HoverMenuTemi(bool),
+}
+
+#[derive(Debug, Clone)]
+pub enum KeybindingsMessage {
+    TastoPremuto(iced::keyboard::Key, iced::keyboard::Modifiers),
+    Chiudi,
+    RicercaCambiata(String),
+    CategoriaSelezionata(Option<KeybindingCategory>),
+    IniziaCattura(&'static str),
+    AnnullaCattura,
+    TastoCatturato(KeyStrokeSpec),
+    RimuoviBinding(&'static str),
+    RipristinaSingolo(&'static str),
+    RipristinaTutti,
+    Applica,
+    SalvaEChiudi,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +63,8 @@ pub enum EditorMessage {
     FindQuery(String),
     /// Testo digitato nel campo "Sostituisci con".
     ReplaceText(String),
+    /// Esegue un'azione classica di editing testo con supporto UndoHistory.
+    KeyAction(crate::editor::history::EditorKeyAction),
 }
 
 /// Esito del salvataggio di tutti i buffer modificati del progetto prima di una build.

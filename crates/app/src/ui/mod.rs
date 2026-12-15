@@ -1,6 +1,8 @@
 pub mod compilazione;
 mod completion;
 mod editor;
+pub mod finestra;
+pub mod keybindings;
 pub mod layout;
 mod log_panel;
 mod outline;
@@ -107,15 +109,33 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         let mut strati: Vec<Element<'_, Message>> = vec![base];
 
         if let Some(comp) = &app.finestra_compilazione {
-            strati.push(compilazione::view(app, comp));
+            strati.push(compilazione::view_con_viewport(
+                app,
+                comp,
+                dimensione_finestra,
+            ));
         }
 
         if let Some(temi_state) = &app.finestra_temi {
-            strati.push(temi::view(app, temi_state));
+            strati.push(temi::view_con_viewport(
+                app,
+                temi_state,
+                dimensione_finestra,
+            ));
+        }
+
+        if let Some(kb_state) = &app.finestra_keybindings {
+            strati.push(keybindings::view_con_viewport(
+                kb_state,
+                dimensione_finestra,
+            ));
         }
 
         if let Some(avviso) = &app.avviso_sovrascrittura_tema {
-            strati.push(toolbar::modale_sovrascrittura_tema(avviso));
+            strati.push(toolbar::modale_sovrascrittura_tema(
+                avviso,
+                dimensione_finestra,
+            ));
         }
 
         if app.menu_visualizza {

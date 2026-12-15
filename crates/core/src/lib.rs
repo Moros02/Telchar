@@ -5,6 +5,7 @@ pub mod build_options;
 pub mod completion;
 pub mod cwl;
 pub mod diagnostic;
+pub mod keybindings;
 pub mod location;
 pub mod magic;
 pub mod outline;
@@ -24,6 +25,7 @@ pub use build_options::{
 };
 pub use completion::{filter_candidates, CompletionCandidate, CompletionCategory};
 pub use diagnostic::{merge_diagnostics, resolve_files, Diagnostic, DiagnosticSource, Severity};
+pub use keybindings::*;
 pub use location::{PdfLocation, SourceLocation};
 pub use magic::parse_magic_comments;
 pub use outline::{flatten_outline, nest_by_level, OutlineSymbol, SymbolKind};
@@ -34,8 +36,8 @@ pub use project::{
     Project,
 };
 pub use settings::{
-    aggiorna_build_options_in_toml, risolvi_motore, BuildSettings, Settings, SettingsError,
-    SettingsFile, ToolPaths,
+    aggiorna_build_options_in_toml, aggiorna_keybindings_in_toml, risolvi_motore, BuildSettings,
+    Settings, SettingsError, SettingsFile, ToolPaths,
 };
 pub use syntax::{CommandArgContext, DocumentZone, SyntaxContext};
 pub use theme::{

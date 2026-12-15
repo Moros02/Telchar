@@ -221,6 +221,7 @@ impl Telchar {
         if i == self.scheda_attiva {
             self.contenuto = text_editor::Content::with_text(&testo);
             aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
+            self.undo_history.clear();
             self.modificato = false;
             self.completamento = None;
             self.lsp_sporco = true;
@@ -231,6 +232,7 @@ impl Telchar {
             let scheda = &mut self.schede[i];
             scheda.contenuto = text_editor::Content::with_text(&testo);
             aggiorna_albero_intero(&mut scheda.syntax, &scheda.contenuto);
+            scheda.undo_history.clear();
             scheda.modificato = false;
             if let Some(p) = path {
                 self.lsp_invia_testo(&p, testo);

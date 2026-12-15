@@ -3,6 +3,7 @@
 //! - Ispettore colore con campo esadecimale, slider RGB(A) e palette rapida
 //! - Anteprima LaTeX dal vivo e salvataggio/esportazione in `.toml`
 
+use super::finestra::{finestra_flottante, FinestraId};
 use super::stile;
 use crate::app::{
     colore_rgb_elemento, colore_rgba_elemento, stile_elemento, FinestraTemiState, Message,
@@ -12,9 +13,9 @@ use crate::command::{Command, ThemeElement};
 use iced::font::{Family, Style, Weight};
 use iced::widget::{
     button, column, container, horizontal_space, mouse_area, pick_list, row, scrollable, slider,
-    text, text_input, Column, Row, Space,
+    text, text_input, Column, Row, Space, Stack,
 };
-use iced::{Alignment, Background, Border, Color, Element, Fill, Font, Length};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Font, Length, Size};
 use std::fmt;
 use telchar_core::{EditorTheme, RgbColor, RgbaColor};
 
@@ -185,7 +186,7 @@ fn riga_tabella_elemento(
             .color(colore_testo_campione),
     )
     .padding([2, 8])
-    .width(Length::Fixed(128.0))
+    .width(Length::Fixed(118.0))
     .style(move |_t| container::Style {
         background: Some(Background::Color(sfondo_campione)),
         border: Border {
@@ -208,12 +209,12 @@ fn riga_tabella_elemento(
                 .size(12)
                 .color(stile::TESTO_CHIARO)
         )
-        .width(Length::Fixed(195.0)),
+        .width(Fill),
         btn_b,
         btn_i,
         riquadro_colore,
         container(text(hex_etichetta).size(11).color(stile::TESTO_ATTENUATO))
-            .width(Length::Fixed(72.0)),
+            .width(Length::Fixed(70.0)),
         pillola_campione,
     ]
     .spacing(8)
@@ -291,6 +292,7 @@ fn anteprima_latex_dal_vivo(bozza: &EditorTheme) -> Element<'static, Message> {
     let border = stile::rgb_to_color(bozza.surface.border);
     let gutter_fg = stile::rgb_to_color(bozza.surface.gutter_foreground);
     let fg = stile::rgb_to_color(bozza.surface.foreground);
+    let sel_bg = fonde_su_sfondo(bozza.surface.selection, bozza.surface.background);
     let text_flags = bozza.syntax_styles.text;
 
     let tok = |col: RgbColor, flags: telchar_core::TokenStyleFlags, s: &'static str| {
@@ -299,6 +301,23 @@ fn anteprima_latex_dal_vivo(bozza: &EditorTheme) -> Element<'static, Message> {
             .font(font_per_stile(flags.bold, flags.italic))
             .color(stile::rgb_to_color(col))
     };
+
+    let frammento_selezionato = container(
+        text("selezione")
+            .size(12)
+            .font(font_per_stile(text_flags.bold, text_flags.italic))
+            .color(fg),
+    )
+    .padding([0, 3])
+    .style(move |_t| container::Style {
+        background: Some(Background::Color(sel_bg)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 2.0.into(),
+        },
+        ..container::Style::default()
+    });
 
     let righe = column![
         row![
@@ -336,9 +355,14 @@ fn anteprima_latex_dal_vivo(bozza: &EditorTheme) -> Element<'static, Message> {
                 .font(font_per_stile(text_flags.bold, text_flags.italic))
                 .color(fg),
             tok(bozza.syntax.braces, bozza.syntax_styles.braces, "}"),
-            text(" e ")
+            text(" ")
                 .size(12)
-                .font(font_per_stile(text_flags.bold, text_flags.italic))
+                .font(Font::MONOSPACE)
+                .color(fg),
+            frammento_selezionato,
+            text(" ")
+                .size(12)
+                .font(Font::MONOSPACE)
                 .color(fg),
             tok(
                 bozza.syntax.math_delimiter,
@@ -348,14 +372,15 @@ fn anteprima_latex_dal_vivo(bozza: &EditorTheme) -> Element<'static, Message> {
             tok(
                 bozza.syntax.math_text,
                 bozza.syntax_styles.math_text,
-                "E = mc^2"
+                "E=mc^2"
             ),
             tok(
                 bozza.syntax.math_delimiter,
                 bozza.syntax_styles.math_delimiter,
                 "$"
             ),
-        ],
+        ]
+        .align_y(Alignment::Center),
         row![
             text("4 ").size(12).font(Font::MONOSPACE).color(gutter_fg),
             tok(
@@ -432,8 +457,13 @@ fn anteprima_latex_dal_vivo(bozza: &EditorTheme) -> Element<'static, Message> {
         .into()
 }
 
-/// Costruisce l'overlay modale per `Opzioni -> Temi -> Personalizza temi...`.
-pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Message> {
+/// Costruisce la finestra flottante ridimensionabile per `Opzioni -> Temi -> Personalizza temi...`
+/// vincolandola alla dimensione `viewport` corrente.
+pub fn view_con_viewport<'a>(
+    app: &Telchar,
+    state: &'a FinestraTemiState,
+    viewport: Size,
+) -> Element<'a, Message> {
     let bozza = &state.bozza;
     let tutti_temi = app.impostazioni.available_themes();
     let opzioni_temi: Vec<OpzioneTema> = tutti_temi
@@ -455,26 +485,16 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
             .iter()
             .any(|t| t.id == bozza.id);
 
-    // --- Intestazione modale ---
+    // --- Intestazione secondaria ---
     let mut header_row = row![
-        column![
-            text("Opzioni — Personalizzazione Temi")
-                .size(15)
-                .color(stile::TESTO_CHIARO),
-            text("Anteprima dal vivo attiva sull'editor. I temi personalizzati sono salvati in formato .toml.")
-                .size(11)
-                .color(stile::TESTO_ATTENUATO),
-        ]
-        .spacing(2),
-        horizontal_space(),
+        text("Anteprima dal vivo attiva sull'editor. I temi personalizzati sono salvati in formato .toml.")
+            .size(11)
+            .color(stile::TESTO_ATTENUATO)
+            .width(Fill),
         button(text("Esporta .toml...").size(12))
             .padding([5, 10])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::ExportThemeDraft)),
-        button(text("✕").size(12))
-            .padding([5, 10])
-            .style(stile::bottone_barra)
-            .on_press(Message::Command(Command::CloseThemeEditor)),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
@@ -496,17 +516,16 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
             Message::Command(Command::SelectThemeBase(scelto.id))
         })
         .text_size(12)
-        .width(Length::Fixed(210.0)),
-        text("Nome tema:").size(12).color(stile::TESTO_CHIARO),
+        .width(Length::Fixed(155.0)),
+        text("Nome:").size(12).color(stile::TESTO_CHIARO),
         text_input("Nome del tema personalizzato", &bozza.name)
             .on_input(|s| Message::Command(Command::UpdateThemeDraftName(s)))
             .size(12)
             .padding([5, 8])
-            .width(Length::Fixed(230.0)),
-        text(format!("File: {}.toml", bozza.id))
+            .width(Fill),
+        text(format!("{}.toml", bozza.id))
             .size(11)
             .color(stile::TESTO_ATTENUATO),
-        horizontal_space(),
         button(text("Duplica").size(12))
             .padding([5, 10])
             .style(stile::bottone_barra)
@@ -528,7 +547,7 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
     // --- Colonna sinistra: tabella stile TeXstudio ---
     let intestazione_colonne = row![
         container(text("Identificatore").size(11).color(stile::TESTO_ATTENUATO))
-            .width(Length::Fixed(195.0)),
+            .width(Fill),
         container(
             text("B")
                 .size(11)
@@ -548,8 +567,9 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
         container(text("Col.").size(11).color(stile::TESTO_ATTENUATO))
             .width(Length::Fixed(24.0)),
         container(text("Hex").size(11).color(stile::TESTO_ATTENUATO))
-            .width(Length::Fixed(72.0)),
-        text("Anteprima").size(11).color(stile::TESTO_ATTENUATO),
+            .width(Length::Fixed(70.0)),
+        container(text("Anteprima").size(11).color(stile::TESTO_ATTENUATO))
+            .width(Length::Fixed(118.0)),
     ]
     .spacing(8)
     .padding([2, 8])
@@ -604,7 +624,7 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
     let anteprima_confronto = row![
         column![
             text("Attuale").size(10).color(stile::TESTO_ATTENUATO),
-            container(Space::new(Length::Fixed(64.0), Length::Fixed(28.0))).style(move |_t| {
+            container(Space::new(Length::Fixed(58.0), Length::Fixed(26.0))).style(move |_t| {
                 container::Style {
                     background: Some(Background::Color(swatch_corrente)),
                     border: Border {
@@ -619,7 +639,7 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
         .spacing(2),
         column![
             text("Base").size(10).color(stile::TESTO_ATTENUATO),
-            container(Space::new(Length::Fixed(64.0), Length::Fixed(28.0))).style(move |_t| {
+            container(Space::new(Length::Fixed(58.0), Length::Fixed(26.0))).style(move |_t| {
                 container::Style {
                     background: Some(Background::Color(swatch_base)),
                     border: Border {
@@ -656,7 +676,7 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
         .on_input(|s| Message::Command(Command::UpdateThemeElementHex(s)))
         .size(12)
         .padding([4, 8])
-        .width(Length::Fixed(120.0)),
+        .width(Length::Fixed(112.0)),
         text(if hex_valido {
             ""
         } else {
@@ -743,44 +763,48 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
         righe_palette = righe_palette.push(r_swatches);
     }
 
-    let pannello_ispettore = column![
-        container(
-            column![
-                text(sel.identificatore())
-                    .size(13)
-                    .color(stile::TESTO_CHIARO),
-                text(sel.descrizione())
-                    .size(11)
-                    .color(stile::TESTO_ATTENUATO),
-                anteprima_confronto,
-                riga_hex,
-                sliders_col,
-                text("Tavolozza rapida:")
-                    .size(11)
-                    .color(stile::TESTO_ATTENUATO),
-                righe_palette,
-            ]
-            .spacing(8)
-            .width(Fill),
-        )
-        .padding(10)
-        .width(Fill)
-        .style(|_t| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(34, 44, 50))),
-            border: Border {
-                color: stile::BORDO_SEPARATORE,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..container::Style::default()
-        }),
-        text("Anteprima sintassi LaTeX:")
-            .size(12)
-            .color(stile::TESTO_CHIARO),
-        anteprima_latex_dal_vivo(bozza),
-    ]
-    .spacing(8)
-    .width(Length::Fixed(370.0))
+    let pannello_ispettore = scrollable(
+        column![
+            container(
+                column![
+                    text(sel.identificatore())
+                        .size(13)
+                        .color(stile::TESTO_CHIARO),
+                    text(sel.descrizione())
+                        .size(11)
+                        .color(stile::TESTO_ATTENUATO),
+                    anteprima_confronto,
+                    riga_hex,
+                    sliders_col,
+                    text("Tavolozza rapida:")
+                        .size(11)
+                        .color(stile::TESTO_ATTENUATO),
+                    righe_palette,
+                ]
+                .spacing(8)
+                .width(Fill),
+            )
+            .padding(10)
+            .width(Fill)
+            .style(|_t| container::Style {
+                background: Some(Background::Color(Color::from_rgb8(34, 44, 50))),
+                border: Border {
+                    color: stile::BORDO_SEPARATORE,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            }),
+            text("Anteprima sintassi LaTeX:")
+                .size(12)
+                .color(stile::TESTO_CHIARO),
+            anteprima_latex_dal_vivo(bozza),
+        ]
+        .spacing(8)
+        .padding([0, 4])
+        .width(Fill),
+    )
+    .width(Length::Fixed(315.0))
     .height(Fill);
 
     let corpo = row![pannello_tabella, pannello_ispettore]
@@ -812,7 +836,7 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let finestra = container(
+    let contenuto_finestra = container(
         column![
             header_row,
             barra_identita,
@@ -822,33 +846,35 @@ pub fn view(app: &Telchar, state: &FinestraTemiState) -> Element<'static, Messag
             footer,
         ]
         .spacing(10)
-        .width(Length::Fixed(980.0))
-        .height(Length::Fixed(700.0)),
-    )
-    .padding(16)
-    .style(|_t| container::Style {
-        background: Some(Background::Color(Color::from_rgb8(42, 54, 60))),
-        border: Border {
-            color: stile::BORDO_SEPARATORE,
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    let finestra_protetta = mouse_area(finestra);
-
-    let sfondo = container(finestra_protetta)
         .width(Fill)
-        .height(Fill)
-        .center_x(Fill)
-        .center_y(Fill)
-        .style(|_t| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
-            ..container::Style::default()
-        });
+        .height(Fill),
+    )
+    .padding(14)
+    .width(Fill)
+    .height(Fill);
 
-    mouse_area(sfondo)
-        .on_press(Message::Command(Command::CloseThemeEditor))
-        .into()
+    let finestra = finestra_flottante(
+        FinestraId::Temi,
+        "Opzioni — Personalizzazione Temi",
+        &state.finestra,
+        viewport,
+        Message::Command(Command::CloseThemeEditor),
+        Message::Finestra,
+        contenuto_finestra,
+    );
+
+    let sfondo = mouse_area(
+        container(Space::new(Fill, Fill))
+            .width(Fill)
+            .height(Fill)
+            .style(|_t| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
+                ..container::Style::default()
+            }),
+    )
+    .on_press(Message::Finestra(
+        super::finestra::FinestraMessage::AssorbiClick,
+    ));
+
+    Stack::with_children(vec![sfondo.into(), finestra]).into()
 }

@@ -3,8 +3,8 @@ mod scheduler;
 mod update;
 
 pub use message::{
-    BuildEventMsg, EditorMessage, IoMessage, LspEventMsg, Message, PdfEventMsg, SalvatiProgetto,
-    TerminaleEvent, TerminaleMessage,
+    BuildEventMsg, EditorMessage, IoMessage, KeybindingsMessage, LspEventMsg, Message,
+    PdfEventMsg, SalvatiProgetto, TerminaleEvent, TerminaleMessage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,11 +20,12 @@ use crate::command::{
 use crate::editor::cwl::CwlState;
 use crate::fs_logic::RegistroFs;
 use crate::settings_io;
+use crate::ui::finestra::{FinestraId, FinestraMessage, StatoFinestra};
 use crate::ui::layout::LayoutMessage;
 use iced::event::{self, Event};
-use iced::keyboard;
+use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{image, scrollable, text_editor};
-use iced::{mouse, window, Point, Subscription, Task};
+use iced::{mouse, window, Point, Size, Subscription, Task};
 use scheduler::BuildScheduler;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -35,8 +36,9 @@ use telchar_core::cwl::RankedCandidate;
 use telchar_core::theme_import::{import_all_and_normalize, slugify_theme_id, ThemeImportKind};
 use telchar_core::{
     risolvi_catena, risolvi_comando_utente, BuildArtifacts, BuildOptions, CommandContext,
-    CompletionCandidate, Diagnostic, EditorTheme, Engine, OutlineSymbol, Project, ResolvedStep,
-    RgbColor, RgbaColor, Settings, SourceLocation, TokenStyleFlags, UserCommand,
+    CompletionCandidate, Diagnostic, EditorTheme, Engine, KeyStrokeSpec, KeybindingCategory,
+    KeybindingMap, OutlineSymbol, Project, ResolvedStep, RgbColor, RgbaColor, Settings,
+    SourceLocation, TokenStyleFlags, UserCommand,
 };
 use telchar_lsp::LspClient;
 use telchar_pdf::units::{PageLayout, ZOOM_MILLI_100};
@@ -163,6 +165,7 @@ pub struct AvvisoSovrascritturaTema {
     pub toml_normalizzato: String,
     pub convertito: bool,
     pub non_mostrare_piu: bool,
+    pub finestra: StatoFinestra,
 }
 
 /// Stato della schermata modale "Opzioni -> Compilazione" (stile TeXstudio).
@@ -170,6 +173,34 @@ pub struct AvvisoSovrascritturaTema {
 pub struct FinestraCompilazioneState {
     pub bozza: BuildOptions,
     pub modificata: bool,
+    pub finestra: StatoFinestra,
+}
+
+/// Stato della schermata modale "Opzioni -> Scorciatoie da tastiera...".
+#[derive(Debug, Clone)]
+pub struct FinestraKeybindingsState {
+    pub bozza: BTreeMap<String, Option<KeyStrokeSpec>>,
+    pub mappa_anteprima: KeybindingMap,
+    pub query_ricerca: String,
+    pub categoria_filtro: Option<KeybindingCategory>,
+    pub azione_in_cattura: Option<&'static str>,
+    pub conflitto_avviso: Option<String>,
+    pub modificata: bool,
+}
+
+impl FinestraKeybindingsState {
+    pub fn nuova(overrides: BTreeMap<String, Option<KeyStrokeSpec>>) -> Self {
+        let mappa_anteprima = KeybindingMap::from_overrides(&overrides);
+        Self {
+            bozza: overrides,
+            mappa_anteprima,
+            query_ricerca: String::new(),
+            categoria_filtro: None,
+            azione_in_cattura: None,
+            conflitto_avviso: None,
+            modificata: false,
+        }
+    }
 }
 
 /// Stato della schermata modale "Opzioni -> Personalizza temi".
@@ -187,6 +218,8 @@ pub struct FinestraTemiState {
     pub hex_valido: bool,
     /// `true` se ci sono modifiche non ancora salvate su disco.
     pub modificata: bool,
+    /// Stato geometrico di posizione, dimensione e interazione della finestra.
+    pub finestra: StatoFinestra,
 }
 
 impl FinestraTemiState {
@@ -218,6 +251,7 @@ impl FinestraTemiState {
             hex_input,
             hex_valido: true,
             modificata: false,
+            finestra: StatoFinestra::nuova(980.0, 680.0, 680.0, 480.0),
         }
     }
 
@@ -350,6 +384,7 @@ pub struct Scheda {
     pub path: Option<PathBuf>,
     pub contenuto: text_editor::Content,
     pub syntax: SyntaxTree,
+    pub undo_history: crate::editor::history::UndoHistory,
     pub modificato: bool,
     pub scroll_y: f32,
 }
@@ -360,6 +395,7 @@ impl Scheda {
             path: None,
             contenuto: text_editor::Content::new(),
             syntax: SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita"),
+            undo_history: crate::editor::history::UndoHistory::new(),
             modificato: false,
             scroll_y: 0.0,
         }
@@ -373,6 +409,7 @@ impl Scheda {
             path,
             contenuto: text_editor::Content::with_text(testo),
             syntax,
+            undo_history: crate::editor::history::UndoHistory::new(),
             modificato: false,
             scroll_y: 0.0,
         }
@@ -489,6 +526,7 @@ pub struct Telchar {
     pub file_corrente: Option<PathBuf>,
     pub contenuto: text_editor::Content,
     pub syntax: SyntaxTree,
+    pub undo_history: crate::editor::history::UndoHistory,
     pub cwl: CwlState,
     pub log_content: text_editor::Content,
     #[allow(dead_code)] // sara' letto da SyncTeX
@@ -513,6 +551,9 @@ pub struct Telchar {
     pub avviso_sovrascrittura_tema: Option<AvvisoSovrascritturaTema>,
     pub finestra_compilazione: Option<FinestraCompilazioneState>,
     pub finestra_temi: Option<FinestraTemiState>,
+    pub finestra_keybindings: Option<FinestraKeybindingsState>,
+    pub keybinding_map: KeybindingMap,
+    pub viewport_finestra: Size,
     pub ricerca: RicercaState,
 
     // --- progetto e file system ---
@@ -603,6 +644,7 @@ impl Telchar {
         let (pdf_worker, task_pdf, errore_pdf) = Self::avvia_worker_pdf();
         let config_globale = settings_io::leggi_config_globale();
         let (impostazioni, _) = settings_io::costruisci(config_globale.as_deref(), None, None);
+        let keybinding_map = KeybindingMap::from_overrides(&impostazioni.keybindings);
         let template = settings_io::carica_template(&impostazioni);
         let mut syntax =
             SyntaxTree::new().expect("inizializzazione parser tree-sitter-latex fallita");
@@ -624,6 +666,7 @@ impl Telchar {
                 template,
                 file_corrente: None,
                 syntax,
+                undo_history: crate::editor::history::UndoHistory::new(),
                 cwl,
                 log_content: text_editor::Content::with_text(
                     "Pronto. Premi F5 per salvare e compilare.",
@@ -643,6 +686,9 @@ impl Telchar {
                 avviso_sovrascrittura_tema: None,
                 finestra_compilazione: None,
                 finestra_temi: None,
+                finestra_keybindings: None,
+                keybinding_map,
+                viewport_finestra: Size::new(1280.0, 800.0),
                 ricerca: RicercaState::default(),
 
                 progetto: None,
@@ -723,17 +769,61 @@ impl Telchar {
         format!("{nome}{asterisco} - Telchar")
     }
 
+
+    fn finestra_in_interazione(&self) -> bool {
+        self.finestra_compilazione
+            .as_ref()
+            .is_some_and(|s| s.finestra.in_interazione())
+            || self
+                .finestra_temi
+                .as_ref()
+                .is_some_and(|s| s.finestra.in_interazione())
+            || self
+                .avviso_sovrascrittura_tema
+                .as_ref()
+                .is_some_and(|s| s.finestra.in_interazione())
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
-        let sub_tastiera = keyboard::on_key_press(|key, modifiers| {
-            command::da_tasto(&key, modifiers).map(Message::Command)
-        });
+        let sub_tastiera = if let Some(kb_state) = &self.finestra_keybindings {
+            if kb_state.azione_in_cattura.is_some() {
+                keyboard::on_key_press(|key, modifiers| {
+                    let spec = command::da_evento_tastiera(&key, modifiers)?;
+                    if spec.key == "Escape"
+                        && !spec.modifiers.ctrl
+                        && !spec.modifiers.shift
+                        && !spec.modifiers.alt
+                    {
+                        Some(Message::Keybindings(KeybindingsMessage::AnnullaCattura))
+                    } else {
+                        Some(Message::Keybindings(KeybindingsMessage::TastoCatturato(
+                            spec,
+                        )))
+                    }
+                })
+            } else {
+                keyboard::on_key_press(|key, _modifiers| match key {
+                    Key::Named(Named::Escape) => {
+                        Some(Message::Keybindings(KeybindingsMessage::Chiudi))
+                    }
+                    _ => None,
+                })
+            }
+        } else {
+            keyboard::on_key_press(|key, modifiers| {
+                Some(Message::Keybindings(KeybindingsMessage::TastoPremuto(
+                    key, modifiers,
+                )))
+            })
+        };
+
         let sub_watcher = match &self.progetto {
             Some(progetto) => crate::watcher::subscription(progetto.dir().to_path_buf())
                 .map(|e| Message::Io(IoMessage::Fs(e))),
             None => Subscription::none(),
         };
 
-        let sub_layout = if self.layout.trascinamento.is_some() {
+        let sub_eventi = if self.layout.trascinamento.is_some() {
             event::listen_with(|evento, _stato, _id| match evento {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     Some(Message::Layout(LayoutMessage::Muovi(position)))
@@ -742,13 +832,35 @@ impl Telchar {
                 | Event::Window(window::Event::Unfocused) => {
                     Some(Message::Layout(LayoutMessage::TerminaTrascinamento))
                 }
+                Event::Window(window::Event::Resized(size)) => {
+                    Some(Message::FinestraRidimensionata(size))
+                }
+                _ => None,
+            })
+        } else if self.finestra_in_interazione() {
+            event::listen_with(|evento, _stato, _id| match evento {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Some(Message::Finestra(FinestraMessage::MuoviCursore(position)))
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                | Event::Window(window::Event::Unfocused) => {
+                    Some(Message::Finestra(FinestraMessage::TerminaInterazione))
+                }
+                Event::Window(window::Event::Resized(size)) => {
+                    Some(Message::FinestraRidimensionata(size))
+                }
                 _ => None,
             })
         } else {
-            Subscription::none()
+            event::listen_with(|evento, _stato, _id| match evento {
+                Event::Window(window::Event::Resized(size)) => {
+                    Some(Message::FinestraRidimensionata(size))
+                }
+                _ => None,
+            })
         };
 
-        Subscription::batch([sub_tastiera, sub_layout, sub_watcher])
+        Subscription::batch([sub_tastiera, sub_eventi, sub_watcher])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -760,8 +872,23 @@ impl Telchar {
             Message::Pdf(m) => self.update_pdf(m),
             Message::Lsp(m) => self.update_lsp(m),
             Message::Terminale(m) => self.update_terminale(m),
+            Message::Keybindings(m) => self.update_keybindings(m),
             Message::Layout(msg) => {
                 self.layout.update(msg, self.mostra_outline);
+                Task::none()
+            }
+            Message::Finestra(msg) => {
+                self.update_finestra(msg);
+                Task::none()
+            }
+            Message::FinestraRidimensionata(size) => {
+                if size.width.is_finite()
+                    && size.height.is_finite()
+                    && size.width > 0.0
+                    && size.height > 0.0
+                {
+                    self.viewport_finestra = size;
+                }
                 Task::none()
             }
             Message::HoverMenuTemi(aperto) => {
@@ -771,6 +898,50 @@ impl Telchar {
         }
     }
 
+    fn update_finestra(&mut self, msg: FinestraMessage) {
+        match msg {
+            FinestraMessage::AssorbiClick => {}
+            FinestraMessage::IniziaSpostamento { id, viewport }
+            | FinestraMessage::IniziaRidimensionamento { id, viewport, .. } => {
+                if viewport.width.is_finite()
+                    && viewport.height.is_finite()
+                    && viewport.width > 0.0
+                    && viewport.height > 0.0
+                {
+                    self.viewport_finestra = viewport;
+                }
+                match id {
+                    FinestraId::Compilazione => {
+                        if let Some(state) = &mut self.finestra_compilazione {
+                            state.finestra.update(msg, self.viewport_finestra);
+                        }
+                    }
+                    FinestraId::Temi => {
+                        if let Some(state) = &mut self.finestra_temi {
+                            state.finestra.update(msg, self.viewport_finestra);
+                        }
+                    }
+                    FinestraId::AvvisoTema => {
+                        if let Some(avviso) = &mut self.avviso_sovrascrittura_tema {
+                            avviso.finestra.update(msg, self.viewport_finestra);
+                        }
+                    }
+                }
+            }
+            FinestraMessage::MuoviCursore(_) | FinestraMessage::TerminaInterazione => {
+                let viewport = self.viewport_finestra;
+                if let Some(state) = &mut self.finestra_compilazione {
+                    state.finestra.update(msg, viewport);
+                }
+                if let Some(state) = &mut self.finestra_temi {
+                    state.finestra.update(msg, viewport);
+                }
+                if let Some(avviso) = &mut self.avviso_sovrascrittura_tema {
+                    avviso.finestra.update(msg, viewport);
+                }
+            }
+        }
+    }
     /// Chiude i menu contestuali di editor e viewer PDF e il popup di completamento.
     pub(crate) fn chiudi_menu(&mut self) {
         self.menu_editor = None;
@@ -855,6 +1026,7 @@ impl Telchar {
                     toml_normalizzato: importato.canonical_toml,
                     convertito,
                     non_mostrare_piu: false,
+                    finestra: StatoFinestra::nuova(460.0, 230.0, 380.0, 200.0),
                 });
                 return Task::none();
             }
@@ -876,6 +1048,7 @@ impl Telchar {
                     toml_normalizzato: importato.canonical_toml,
                     convertito,
                     non_mostrare_piu: false,
+                    finestra: StatoFinestra::nuova(460.0, 230.0, 380.0, 200.0),
                 });
                 continue;
             }
@@ -1097,6 +1270,10 @@ impl Telchar {
             Command::PdfZoomIn => self.zoom_in(),
             Command::PdfZoomOut => self.zoom_out(),
             Command::CloseContextMenu => {
+                if self.finestra_keybindings.take().is_some() {
+                    self.stato = "Modifiche scorciatoie annullate".into();
+                    return Task::none();
+                }
                 if self.finestra_temi.take().is_some() {
                     self.stato = "Personalizzazione tema annullata".into();
                     return Task::none();
@@ -1193,11 +1370,19 @@ impl Telchar {
                 self.menu_opzioni = !aperto;
                 Task::none()
             }
+            Command::OpenKeybindings => {
+                self.chiudi_menu();
+                self.finestra_keybindings = Some(FinestraKeybindingsState::nuova(
+                    self.impostazioni.keybindings.clone(),
+                ));
+                Task::none()
+            }
             Command::OpenBuildOptions => {
                 self.chiudi_menu();
                 self.finestra_compilazione = Some(FinestraCompilazioneState {
                     bozza: self.impostazioni.build_options.clone(),
                     modificata: false,
+                    finestra: StatoFinestra::nuova(940.0, 680.0, 640.0, 460.0),
                 });
                 Task::none()
             }
@@ -1562,13 +1747,16 @@ impl Telchar {
             Command::SelectThemeBase(id) => {
                 let tutti = self.impostazioni.available_themes();
                 if let Some(trovato) = self.impostazioni.find_theme(&id) {
-                    let sel_prec = self
+                    let (sel_prec, geom_prec) = self
                         .finestra_temi
                         .as_ref()
-                        .map(|s| s.selezionato)
-                        .unwrap_or(ThemeElement::Comment);
+                        .map(|s| (s.selezionato, Some(s.finestra.clone())))
+                        .unwrap_or((ThemeElement::Comment, None));
                     let mut nuovo = FinestraTemiState::da_tema(trovato, &tutti);
                     nuovo.selezionato = sel_prec;
+                    if let Some(geom) = geom_prec {
+                        nuovo.finestra = geom;
+                    }
                     nuovo.sincronizza_hex_da_bozza();
                     self.finestra_temi = Some(nuovo);
                 }
@@ -1601,11 +1789,16 @@ impl Telchar {
                                 self.config_globale = Some(nuovo_toml);
                             }
                         }
+                        let geom_prec = self.finestra_temi.as_ref().map(|s| s.finestra.clone());
                         let tutti = self.impostazioni.available_themes();
-                        self.finestra_temi = Some(FinestraTemiState::da_tema(
+                        let mut nuovo = FinestraTemiState::da_tema(
                             self.impostazioni.active_theme(),
                             &tutti,
-                        ));
+                        );
+                        if let Some(geom) = geom_prec {
+                            nuovo.finestra = geom;
+                        }
+                        self.finestra_temi = Some(nuovo);
                         self.stato = format!("Tema «{id}» eliminato");
                     }
                     Err(err) => {
@@ -1842,6 +2035,7 @@ impl Telchar {
                 self.pulisci_terminale();
                 Task::none()
             }
+            Command::EditorAction(azione) => self.esegui_azione_editor(azione),
         }
     }
 }

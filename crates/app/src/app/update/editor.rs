@@ -39,6 +39,9 @@ impl Telchar {
             EditorMessage::Action(action) => {
                 let e_modifica = action.is_edit();
                 if e_modifica {
+                    self.registra_snapshot_prima_di_azione(&action);
+                }
+                if e_modifica {
                     self.modificato = true;
                     self.chiusura_pendente = None;
                     self.menu_editor = None;
@@ -103,6 +106,7 @@ impl Telchar {
                 self.ricerca.messaggio = None;
                 Task::none()
             }
+            EditorMessage::KeyAction(azione) => self.esegui_azione_editor(azione),
         }
     }
 

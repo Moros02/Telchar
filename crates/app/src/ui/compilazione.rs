@@ -4,14 +4,15 @@
 //! - Comandi definiti dall'utente (es. `pdflatex -synctex=1 "&%" %.tex`) con anteprima espansa live
 //! - Opzioni di compilazione e percorsi di ricerca aggiuntivi
 
+use super::finestra::{finestra_flottante, FinestraId};
 use super::stile;
 use crate::app::{FinestraCompilazioneState, Message, Telchar};
 use crate::command::{AdditionalPathField, BuildFlagField, Command, MetaCommandField};
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, mouse_area, pick_list, row, scrollable,
-    text, text_input, Column, Row, Space,
+    text, text_input, Column, Row, Space, Stack,
 };
-use iced::{Alignment, Background, Border, Color, Element, Fill, Length};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Size};
 use std::path::PathBuf;
 use telchar_core::{risolvi_catena, CommandContext, ResolvedStep, StdoutPolicy};
 
@@ -54,7 +55,7 @@ fn riga_meta_comando(
         .width(Fill)
         .push(
             container(text(etichetta).size(12).color(stile::TESTO_CHIARO))
-                .width(Length::Fixed(310.0)),
+                .width(Length::Fixed(215.0)),
         );
 
     if eseguibile {
@@ -83,7 +84,7 @@ fn riga_meta_comando(
             })
             .placeholder("Preset...")
             .text_size(11)
-            .width(Length::Fixed(215.0)),
+            .width(Length::Fixed(175.0)),
         );
     }
 
@@ -99,7 +100,7 @@ fn riga_percorso_aggiuntivo(
     let val_owned = valore.to_string();
     row![
         container(text(etichetta).size(12).color(stile::TESTO_CHIARO))
-            .width(Length::Fixed(190.0)),
+            .width(Length::Fixed(165.0)),
         text_input(placeholder, &val_owned)
             .on_input(move |s| Message::Command(Command::UpdateAdditionalPath(campo, s)))
             .size(12)
@@ -112,37 +113,32 @@ fn riga_percorso_aggiuntivo(
     .into()
 }
 
-/// Costruisce l'overlay modale a schermo intero per `Opzioni -> Compilazione`.
-pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static, Message> {
+/// Costruisce la finestra flottante ridimensionabile per `Opzioni -> Compilazione`
+/// vincolandola alla dimensione `viewport` corrente.
+pub fn view_con_viewport<'a>(
+    app: &Telchar,
+    state: &'a FinestraCompilazioneState,
+    viewport: Size,
+) -> Element<'a, Message> {
     let bozza = &state.bozza;
     let meta = &bozza.meta;
     let opzioni = &bozza.opzioni;
     let percorsi = &bozza.percorsi_aggiuntivi;
 
-    // --- Intestazione modale ---
+    // --- Intestazione secondaria adattiva ---
     let mut header_row = row![
-        column![
-            text("Opzioni — Compilazione")
-                .size(15)
-                .color(stile::TESTO_CHIARO),
-            text(
-                "Segnaposto: % = nome base senza estensione, %.tex = file sorgente, \"&%\" = formato .fmt precompilato, | = catena comandi",
-            )
-            .size(11)
-            .color(stile::TESTO_ATTENUATO),
-        ]
-        .spacing(2),
-        horizontal_space(),
+        text(
+            "Segnaposto: % = nome base senza estensione, %.tex = file sorgente, \"&%\" = formato .fmt precompilato, | = catena comandi",
+        )
+        .size(11)
+        .color(stile::TESTO_ATTENUATO)
+        .width(Fill),
         button(text("Ripristina predefiniti").size(12))
             .padding([5, 10])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::ResetBuildOptions)),
-        button(text("✕").size(12))
-            .padding([5, 10])
-            .style(stile::bottone_barra)
-            .on_press(Message::Command(Command::CloseBuildOptions)),
     ]
-    .spacing(8)
+    .spacing(10)
     .align_y(Alignment::Center)
     .width(Fill);
 
@@ -193,21 +189,21 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
             vec!["txs:///view-pdf-internal --embedded".to_string()],
         ),
         riga_meta_comando(
-            "Strumento predefinito di generazione della Bibliografia",
+            "Strumento generaz. Bibliografia",
             MetaCommandField::Bibliografia,
             &meta.bibliografia,
             true,
             vec!["txs:///biber".to_string(), "txs:///bibtex".to_string()],
         ),
         riga_meta_comando(
-            "Strumento predefinito di generazione dell'indice",
+            "Strumento generaz. Indice",
             MetaCommandField::Indice,
             &meta.indice,
             true,
             vec!["txs:///makeindex".to_string()],
         ),
         riga_meta_comando(
-            "Strumento predefinito di generazione del Glossario",
+            "Strumento generaz. Glossario",
             MetaCommandField::Glossario,
             &meta.glossario,
             true,
@@ -259,7 +255,7 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
                     .on_input(move |s| Message::Command(Command::UpdateUserCommandId(idx, s)))
                     .size(12)
                     .padding([5, 8])
-                    .width(Length::Fixed(180.0)),
+                    .width(Length::Fixed(145.0)),
                 button(text("▶").size(11))
                     .padding([4, 8])
                     .style(stile::bottone_barra)
@@ -328,10 +324,13 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
             .padding([5, 10])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::AddUserCommand)),
-        button(text(r#"+ Preset .fmt veloce (pdflatex -synctex=1 "&%" %.tex)"#).size(12))
+        button(text("+ Preset .fmt veloce").size(12))
             .padding([5, 10])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::AddFmtPresetCommand)),
+        text(r#"pdflatex -synctex=1 "&%" %.tex"#)
+            .size(11)
+            .color(stile::TESTO_ATTENUATO),
         horizontal_space(),
     ]
     .spacing(8)
@@ -433,14 +432,14 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
                 .size(12)
                 .color(stile::TESTO_CHIARO)
         )
-        .width(Length::Fixed(260.0)),
+        .width(Length::Fixed(225.0)),
         pick_list(
             &StdoutPolicy::ALL[..],
             Some(opzioni.mostra_stdout),
             |p| Message::Command(Command::SelectStdoutPolicy(p)),
         )
         .text_size(12)
-        .width(Length::Fixed(340.0)),
+        .width(Length::Fixed(290.0)),
     ]
     .spacing(12)
     .align_y(Alignment::Center)
@@ -453,7 +452,7 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
                 .size(12)
                 .color(stile::TESTO_CHIARO)
         )
-        .width(Length::Fixed(260.0)),
+        .width(Length::Fixed(225.0)),
         button(text("−").size(12))
             .padding([3, 10])
             .style(stile::bottone_barra)
@@ -478,7 +477,7 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
     let sezione_opzioni = column![
         intestazione_sezione("Opzioni di compilazione"),
         row![colonna_flag_sx, colonna_flag_dx]
-            .spacing(24)
+            .spacing(20)
             .width(Fill),
         riga_stdout,
         riga_cicli,
@@ -539,7 +538,7 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let finestra = container(
+    let contenuto_finestra = container(
         column![
             header_row,
             separatore_orizzontale(),
@@ -548,34 +547,35 @@ pub fn view(app: &Telchar, state: &FinestraCompilazioneState) -> Element<'static
             footer,
         ]
         .spacing(10)
-        .width(Length::Fixed(940.0))
-        .height(Length::Fixed(680.0)),
-    )
-    .padding(16)
-    .style(|_t| container::Style {
-        background: Some(Background::Color(Color::from_rgb8(42, 54, 60))),
-        border: Border {
-            color: stile::BORDO_SEPARATORE,
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    // Impedisce che i clic sulle aree non interattive della finestra chiudano la modale.
-    let finestra_protetta = mouse_area(finestra);
-
-    let sfondo = container(finestra_protetta)
         .width(Fill)
-        .height(Fill)
-        .center_x(Fill)
-        .center_y(Fill)
-        .style(|_t| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
-            ..container::Style::default()
-        });
+        .height(Fill),
+    )
+    .padding(14)
+    .width(Fill)
+    .height(Fill);
 
-    mouse_area(sfondo)
-        .on_press(Message::Command(Command::CloseBuildOptions))
-        .into()
+    let finestra = finestra_flottante(
+        FinestraId::Compilazione,
+        "Opzioni — Compilazione",
+        &state.finestra,
+        viewport,
+        Message::Command(Command::CloseBuildOptions),
+        Message::Finestra,
+        contenuto_finestra,
+    );
+
+    let sfondo = mouse_area(
+        container(Space::new(Fill, Fill))
+            .width(Fill)
+            .height(Fill)
+            .style(|_t| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
+                ..container::Style::default()
+            }),
+    )
+    .on_press(Message::Finestra(
+        super::finestra::FinestraMessage::AssorbiClick,
+    ));
+
+    Stack::with_children(vec![sfondo.into(), finestra]).into()
 }

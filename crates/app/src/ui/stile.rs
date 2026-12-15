@@ -1,5 +1,5 @@
 use iced::widget::{button, container, text_editor};
-use iced::{Background, Border, Color, Shadow, Theme};
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
 use telchar_core::{EditorTheme, RgbColor, RgbaColor, TokenStyleFlags};
 use telchar_syntax::highlight::SyntaxTokenKind;
 
@@ -104,6 +104,38 @@ pub fn contenitore_editor(_theme: &Theme, tema_editor: &EditorTheme) -> containe
 pub fn cornice_pdf(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(SLATE_SCURO)),
+        border: Border {
+            color: BORDO_SEPARATORE,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TESTO_CHIARO),
+        ..container::Style::default()
+    }
+}
+
+/// Cornice esterna di una finestra flottante ridimensionabile e trascinabile.
+pub fn cornice_finestra_flottante(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(SLATE_SCURO)),
+        border: Border {
+            color: Color::from_rgb(0x5C as f32 / 255.0, 0x87 as f32 / 255.0, 0x99 as f32 / 255.0),
+            width: 1.5,
+            radius: 4.0.into(),
+        },
+        text_color: Some(TESTO_CHIARO),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        },
+    }
+}
+
+/// Barra del titolo superiore trascinabile di una finestra flottante.
+pub fn barra_titolo_finestra(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BLU_EDITOR)),
         border: Border {
             color: BORDO_SEPARATORE,
             width: 1.0,

@@ -1,7 +1,11 @@
 use crate::app::SchedaInferiore;
+use crate::editor::history::EditorKeyAction;
 use iced::keyboard::{key::Named, Key, Modifiers};
 use std::path::PathBuf;
-use telchar_core::{Engine, SourceLocation, StdoutPolicy};
+use telchar_core::{
+    ActionDomain, Engine, KeyModifiersSpec, KeyStrokeSpec, KeybindingMap, SourceLocation,
+    StdoutPolicy,
+};
 
 /// Campo della sezione "Meta-comandi" nella schermata Opzioni -> Compilazione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +248,10 @@ pub enum Command {
     /// Seleziona e inserisce il candidato all'indice dato (tra quelli visibili).
     CompletionSelect(usize),
 
+    // --- schermata Opzioni -> Scorciatoie da tastiera ---
+    /// Apre la finestra modale di configurazione delle scorciatoie da tastiera.
+    OpenKeybindings,
+
     // --- schermata Opzioni -> Compilazione (stile TeXstudio) ---
     /// Apre la schermata delle opzioni di compilazione.
     OpenBuildOptions,
@@ -329,189 +337,303 @@ pub enum Command {
     StopTerminal,
     /// Pulisce il contenuto testuale del terminale integrato.
     ClearTerminal,
+    /// Azione di editing testo eseguita sull'editor attivo (Undo/Redo, parole, commenti, riga).
+    EditorAction(EditorKeyAction),
 }
 
-/// `command == true` richiede Ctrl (Windows/Linux) o Cmd (macOS) e fa combaciare esattamente
-/// anche Maiuscole (`shift`); `false` ignora tutti i modificatori.
+/// Azione risolta da un ID del catalogo keybindings.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Shortcut {
-    pub key: Key,
-    pub command: bool,
-    pub shift: bool,
+pub enum ResolvedAction {
+    Command(Command),
+    Editor(EditorKeyAction),
 }
 
-/// Unico posto dove vivono le scorciatoie.
-pub fn default_keybindings() -> Vec<(Shortcut, Command)> {
-    vec![
-        (
-            Shortcut {
-                key: Key::Named(Named::F5),
-                command: false,
-                shift: false,
-            },
-            Command::Build,
-        ),
-        (
-            Shortcut {
-                key: Key::Named(Named::F12),
-                command: false,
-                shift: false,
-            },
-            Command::GoToDefinition,
-        ),
-        (
-            Shortcut {
-                key: Key::Named(Named::Space),
-                command: true,
-                shift: false,
-            },
-            Command::TriggerCompletion,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("s".into()),
-                command: true,
-                shift: false,
-            },
-            Command::Save,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("o".into()),
-                command: true,
-                shift: false,
-            },
-            Command::Open,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("o".into()),
-                command: true,
-                shift: true,
-            },
-            Command::OpenPdf,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("j".into()),
-                command: true,
-                shift: false,
-            },
-            Command::ForwardSearch,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("f".into()),
-                command: true,
-                shift: false,
-            },
-            Command::OpenFind,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("h".into()),
-                command: true,
-                shift: false,
-            },
-            Command::OpenReplace,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("g".into()),
-                command: true,
-                shift: false,
-            },
-            Command::FindNext,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("g".into()),
-                command: true,
-                shift: true,
-            },
-            Command::FindPrev,
-        ),
-        (
-            Shortcut {
-                key: Key::Named(Named::F3),
-                command: false,
-                shift: false,
-            },
-            Command::FindNext,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("w".into()),
-                command: true,
-                shift: false,
-            },
-            Command::CloseActiveTab,
-        ),
-        (
-            Shortcut {
-                key: Key::Named(Named::Tab),
-                command: true,
-                shift: false,
-            },
-            Command::NextTab,
-        ),
-        (
-            Shortcut {
-                key: Key::Named(Named::Tab),
-                command: true,
-                shift: true,
-            },
-            Command::PrevTab,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("`".into()),
-                command: true,
-                shift: false,
-            },
-            Command::ToggleTerminal,
-        ),
-        (
-            Shortcut {
-                key: Key::Character("t".into()),
-                command: true,
-                shift: true,
-            },
-            Command::ToggleBottomPanel,
-        ),
-        (
-            Shortcut {
-                key: Key::Named(Named::Escape),
-                command: false,
-                shift: false,
-            },
-            Command::CloseContextMenu,
-        ),
-    ]
+/// Esito della risoluzione di una combinazione tasti all'interno del widget `text_editor`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditorKeyOutcome {
+    /// Esegue l'azione di editing testo classica associata.
+    ExecuteEditor(EditorKeyAction),
+    ExecuteGlobal(Command),
+    Passthrough,
 }
 
-fn e_spazio(k: &Key) -> bool {
-    matches!(k, Key::Named(Named::Space)) || matches!(k, Key::Character(c) if c.as_str() == " ")
-}
+/// Converte un evento tastiera `iced` in una [`KeyStrokeSpec`] canonica.
+///
+/// Restituisce `None` se viene premuto solo un tasto modificatore puro (`Control`, `Shift`, `Alt`, `Super`).
+pub fn da_evento_tastiera(key: &Key, modifiers: Modifiers) -> Option<KeyStrokeSpec> {
+    let key_name = match key {
+        Key::Named(named) => match named {
+            Named::Control | Named::Shift | Named::Alt | Named::Super | Named::Meta | Named::Hyper => {
+                return None;
+            }
+            Named::Backspace => "Backspace".to_string(),
+            Named::Delete => "Delete".to_string(),
+            Named::Enter => "Enter".to_string(),
+            Named::Tab => "Tab".to_string(),
+            Named::Escape => "Escape".to_string(),
+            Named::Space => "Space".to_string(),
+            Named::ArrowUp => "Up".to_string(),
+            Named::ArrowDown => "Down".to_string(),
+            Named::ArrowLeft => "Left".to_string(),
+            Named::ArrowRight => "Right".to_string(),
+            Named::Home => "Home".to_string(),
+            Named::End => "End".to_string(),
+            Named::PageUp => "PageUp".to_string(),
+            Named::PageDown => "PageDown".to_string(),
+            Named::Insert => "Insert".to_string(),
+            Named::F1 => "F1".to_string(),
+            Named::F2 => "F2".to_string(),
+            Named::F3 => "F3".to_string(),
+            Named::F4 => "F4".to_string(),
+            Named::F5 => "F5".to_string(),
+            Named::F6 => "F6".to_string(),
+            Named::F7 => "F7".to_string(),
+            Named::F8 => "F8".to_string(),
+            Named::F9 => "F9".to_string(),
+            Named::F10 => "F10".to_string(),
+            Named::F11 => "F11".to_string(),
+            Named::F12 => "F12".to_string(),
+            Named::F13 => "F13".to_string(),
+            Named::F14 => "F14".to_string(),
+            Named::F15 => "F15".to_string(),
+            Named::F16 => "F16".to_string(),
+            Named::F17 => "F17".to_string(),
+            Named::F18 => "F18".to_string(),
+            Named::F19 => "F19".to_string(),
+            Named::F20 => "F20".to_string(),
+            Named::F21 => "F21".to_string(),
+            Named::F22 => "F22".to_string(),
+            Named::F23 => "F23".to_string(),
+            Named::F24 => "F24".to_string(),
+            altro => format!("{altro:?}"),
+        },
+        Key::Character(s) => {
+            let raw = s.as_str();
+            if raw.is_empty() {
+                return None;
+            }
+            if raw == " " {
+                "Space".to_string()
+            } else {
+                raw.to_string()
+            }
+        }
+        Key::Unidentified => return None,
+    };
 
-fn stessa_chiave(a: &Key, b: &Key) -> bool {
-    if e_spazio(a) && e_spazio(b) {
-        return true;
+    let spec = KeyStrokeSpec {
+        modifiers: KeyModifiersSpec {
+            ctrl: modifiers.command(),
+            shift: modifiers.shift(),
+            alt: modifiers.alt(),
+        },
+        key: key_name,
     }
-    match (a, b) {
-        (Key::Character(x), Key::Character(y)) => x.as_str().eq_ignore_ascii_case(y.as_str()),
-        _ => a == b,
+    .normalized();
+
+    Some(spec)
+}
+
+/// Risolve un identificativo del catalogo `telchar_core::keybindings` nell'azione concreta dell'app.
+pub fn azione_per_id(id: &str) -> Option<ResolvedAction> {
+    match id {
+        // File
+        "file.open" => Some(ResolvedAction::Command(Command::Open)),
+        "file.save" => Some(ResolvedAction::Command(Command::Save)),
+        "file.save_as" => Some(ResolvedAction::Command(Command::SaveAs)),
+        "file.close_tab" => Some(ResolvedAction::Command(Command::CloseActiveTab)),
+        "file.next_tab" => Some(ResolvedAction::Command(Command::NextTab)),
+        "file.prev_tab" => Some(ResolvedAction::Command(Command::PrevTab)),
+        "file.reload_external" => Some(ResolvedAction::Command(Command::ReloadExternal)),
+
+        // Modifica (Editor)
+        "edit.undo" => Some(ResolvedAction::Editor(EditorKeyAction::Undo)),
+        "edit.redo" => Some(ResolvedAction::Editor(EditorKeyAction::Redo)),
+        "edit.delete_word_backward" => {
+            Some(ResolvedAction::Editor(EditorKeyAction::DeleteWordBackward))
+        }
+        "edit.delete_word_forward" => {
+            Some(ResolvedAction::Editor(EditorKeyAction::DeleteWordForward))
+        }
+        "edit.duplicate_line" => Some(ResolvedAction::Editor(EditorKeyAction::DuplicateLine)),
+        "edit.toggle_comment" => Some(ResolvedAction::Editor(EditorKeyAction::ToggleComment)),
+        "edit.select_all" => Some(ResolvedAction::Editor(EditorKeyAction::SelectAll)),
+
+        // Ricerca
+        "search.find" => Some(ResolvedAction::Command(Command::OpenFind)),
+        "search.replace" => Some(ResolvedAction::Command(Command::OpenReplace)),
+        "search.find_next" => Some(ResolvedAction::Command(Command::FindNext)),
+        "search.find_prev" => Some(ResolvedAction::Command(Command::FindPrev)),
+        "search.close" => Some(ResolvedAction::Command(Command::CloseFind)),
+
+        // Compilazione
+        "build.compile" => Some(ResolvedAction::Command(Command::Build)),
+        "build.cancel" => Some(ResolvedAction::Command(Command::CancelBuild)),
+        "build.options" => Some(ResolvedAction::Command(Command::OpenBuildOptions)),
+
+        // Visualizzazione
+        "view.toggle_sidebar" => Some(ResolvedAction::Command(Command::ToggleOutline)),
+        "view.show_outline" => Some(ResolvedAction::Command(Command::ShowOutlinePanel)),
+        "view.show_files" => Some(ResolvedAction::Command(Command::ShowFilesPanel)),
+        "view.toggle_bottom_panel" => Some(ResolvedAction::Command(Command::ToggleBottomPanel)),
+        "view.show_output" => Some(ResolvedAction::Command(Command::SelectBottomTab(
+            SchedaInferiore::Output,
+        ))),
+        "view.show_problems" => Some(ResolvedAction::Command(Command::SelectBottomTab(
+            SchedaInferiore::Problemi,
+        ))),
+        "view.show_terminal" => Some(ResolvedAction::Command(Command::SelectBottomTab(
+            SchedaInferiore::Terminale,
+        ))),
+
+        // PDF e SyncTeX
+        "pdf.open" => Some(ResolvedAction::Command(Command::OpenPdf)),
+        "pdf.prev_page" => Some(ResolvedAction::Command(Command::PdfPrevPage)),
+        "pdf.next_page" => Some(ResolvedAction::Command(Command::PdfNextPage)),
+        "pdf.zoom_in" => Some(ResolvedAction::Command(Command::PdfZoomIn)),
+        "pdf.zoom_out" => Some(ResolvedAction::Command(Command::PdfZoomOut)),
+        "pdf.forward_search" => Some(ResolvedAction::Command(Command::ForwardSearch)),
+
+        // LSP e Completamento
+        "lsp.trigger_completion" => Some(ResolvedAction::Command(Command::TriggerCompletion)),
+        "lsp.goto_definition" => Some(ResolvedAction::Command(Command::GoToDefinition)),
+        "lsp.toggle_syntax_warnings" => {
+            Some(ResolvedAction::Command(Command::ToggleSyntaxWarnings))
+        }
+
+        // Dizionari e Impostazioni
+        "options.keybindings" => Some(ResolvedAction::Command(Command::OpenKeybindings)),
+        "cwl.new_tcwl" => Some(ResolvedAction::Command(Command::NewUserTcwl)),
+        "cwl.import_preset" => Some(ResolvedAction::Command(Command::ImportUserCwl)),
+        "cwl.export_tcwl" => Some(ResolvedAction::Command(Command::ExportUserCwl)),
+        "cwl.export_cwl" => Some(ResolvedAction::Command(Command::ExportUserCwlAsCwl)),
+        "cwl.toggle_lock_scores" => Some(ResolvedAction::Command(Command::ToggleLockScores)),
+        "settings.import_theme" => Some(ResolvedAction::Command(Command::ImportTheme)),
+        "settings.open_theme_editor" => Some(ResolvedAction::Command(Command::OpenThemeEditor)),
+
+        // Terminale
+        "terminal.toggle" => Some(ResolvedAction::Command(Command::ToggleTerminal)),
+        "terminal.restart" => Some(ResolvedAction::Command(Command::RestartTerminal)),
+        "terminal.clear" => Some(ResolvedAction::Command(Command::ClearTerminal)),
+
+        _ => None,
     }
 }
 
-fn corrisponde(s: &Shortcut, key: &Key, modifiers: Modifiers) -> bool {
-    stessa_chiave(&s.key, key)
-        && (!s.command || (modifiers.command() && modifiers.shift() == s.shift))
+/// Restituisce l'ID del catalogo keybindings corrispondente a un `Command` applicativo (se presente).
+pub fn id_per_comando(cmd: &Command) -> Option<&'static str> {
+    match cmd {
+        Command::Open => Some("file.open"),
+        Command::Save => Some("file.save"),
+        Command::SaveAs => Some("file.save_as"),
+        Command::CloseActiveTab => Some("file.close_tab"),
+        Command::NextTab => Some("file.next_tab"),
+        Command::PrevTab => Some("file.prev_tab"),
+        Command::ReloadExternal => Some("file.reload_external"),
+        Command::OpenFind => Some("search.find"),
+        Command::OpenReplace => Some("search.replace"),
+        Command::FindNext => Some("search.find_next"),
+        Command::FindPrev => Some("search.find_prev"),
+        Command::CloseFind => Some("search.close"),
+        Command::Build => Some("build.compile"),
+        Command::CancelBuild => Some("build.cancel"),
+        Command::OpenBuildOptions => Some("build.options"),
+        Command::ToggleOutline => Some("view.toggle_sidebar"),
+        Command::ShowOutlinePanel => Some("view.show_outline"),
+        Command::ShowFilesPanel => Some("view.show_files"),
+        Command::ToggleBottomPanel => Some("view.toggle_bottom_panel"),
+        Command::SelectBottomTab(SchedaInferiore::Output) => Some("view.show_output"),
+        Command::SelectBottomTab(SchedaInferiore::Problemi) => Some("view.show_problems"),
+        Command::SelectBottomTab(SchedaInferiore::Terminale) => Some("view.show_terminal"),
+        Command::OpenPdf => Some("pdf.open"),
+        Command::PdfPrevPage => Some("pdf.prev_page"),
+        Command::PdfNextPage => Some("pdf.next_page"),
+        Command::PdfZoomIn => Some("pdf.zoom_in"),
+        Command::PdfZoomOut => Some("pdf.zoom_out"),
+        Command::ForwardSearch => Some("pdf.forward_search"),
+        Command::TriggerCompletion => Some("lsp.trigger_completion"),
+        Command::GoToDefinition => Some("lsp.goto_definition"),
+        Command::ToggleSyntaxWarnings => Some("lsp.toggle_syntax_warnings"),
+        Command::OpenKeybindings => Some("options.keybindings"),
+        Command::NewUserTcwl => Some("cwl.new_tcwl"),
+        Command::ImportUserCwl => Some("cwl.import_preset"),
+        Command::ExportUserCwl => Some("cwl.export_tcwl"),
+        Command::ExportUserCwlAsCwl => Some("cwl.export_cwl"),
+        Command::ToggleLockScores => Some("cwl.toggle_lock_scores"),
+        Command::ImportTheme => Some("settings.import_theme"),
+        Command::OpenThemeEditor => Some("settings.open_theme_editor"),
+        Command::ToggleTerminal => Some("terminal.toggle"),
+        Command::RestartTerminal => Some("terminal.restart"),
+        Command::ClearTerminal => Some("terminal.clear"),
+        Command::EditorAction(act) => match act {
+            EditorKeyAction::Undo => Some("edit.undo"),
+            EditorKeyAction::Redo => Some("edit.redo"),
+            EditorKeyAction::DeleteWordBackward => Some("edit.delete_word_backward"),
+            EditorKeyAction::DeleteWordForward => Some("edit.delete_word_forward"),
+            EditorKeyAction::DuplicateLine => Some("edit.duplicate_line"),
+            EditorKeyAction::ToggleComment => Some("edit.toggle_comment"),
+            EditorKeyAction::SelectAll => Some("edit.select_all"),
+        },
+        _ => None,
+    }
 }
 
-pub fn da_tasto(key: &Key, modifiers: Modifiers) -> Option<Command> {
-    default_keybindings()
-        .into_iter()
-        .find(|(s, _)| corrisponde(s, key, modifiers))
-        .map(|(_, c)| c)
+/// Risolve una pressione tasto nel listener globale dell'applicazione (`Telchar::subscription`).
+///
+/// Restituisce solo `Command` applicativi (ignorando `ActionDomain::EditorEdit`, che vengono
+/// gestiti esclusivamente all'interno del `text_editor` attivo).
+pub fn risolvi_globale(key: &Key, modifiers: Modifiers, map: &KeybindingMap) -> Option<Command> {
+    if matches!(key, Key::Named(Named::Escape))
+        && !modifiers.command()
+        && !modifiers.shift()
+        && !modifiers.alt()
+    {
+        return Some(Command::CloseContextMenu);
+    }
+
+    let spec = da_evento_tastiera(key, modifiers)?;
+    let desc = map.lookup(&spec)?;
+    if desc.domain != ActionDomain::AppCommand {
+        return None;
+    }
+    match azione_per_id(desc.id)? {
+        ResolvedAction::Command(cmd) => Some(cmd),
+        ResolvedAction::Editor(_) => None,
+    }
+}
+
+/// Risolve una pressione tasto all'interno del widget `text_editor`.
+///
+/// Distingue tra azioni di editing testo (`EditorKeyOutcome::ExecuteEditor`), comandi globali
+/// da consumare per evitare inserimenti indesiderati (`EditorKeyOutcome::ConsumeForGlobalCommand`)
+/// e tasti ordinari da delegare al `text_editor` (`EditorKeyOutcome::Passthrough`).
+pub fn risolvi_per_editor(
+    key: &Key,
+    modifiers: Modifiers,
+    map: &KeybindingMap,
+) -> EditorKeyOutcome {
+    let Some(spec) = da_evento_tastiera(key, modifiers) else {
+        return EditorKeyOutcome::Passthrough;
+    };
+
+    // Supporto nativo standard per Ctrl+Shift+Z come alias di Ripeti se non riassegnato.
+    let ctrl_shift_z = KeyStrokeSpec::new(true, true, false, "Z");
+    if spec == ctrl_shift_z && map.lookup(&spec).is_none() {
+        return EditorKeyOutcome::ExecuteEditor(EditorKeyAction::Redo);
+    }
+
+    let Some(desc) = map.lookup(&spec) else {
+        return EditorKeyOutcome::Passthrough;
+    };
+
+    match desc.domain {
+        ActionDomain::EditorEdit => match azione_per_id(desc.id) {
+            Some(ResolvedAction::Editor(act)) => EditorKeyOutcome::ExecuteEditor(act),
+            _ => EditorKeyOutcome::Passthrough,
+        },
+        ActionDomain::AppCommand => match azione_per_id(desc.id) {
+            Some(ResolvedAction::Command(cmd)) => EditorKeyOutcome::ExecuteGlobal(cmd),
+            _ => EditorKeyOutcome::Passthrough,
+        },
+    }
 }
