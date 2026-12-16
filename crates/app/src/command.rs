@@ -110,28 +110,6 @@ impl ThemeElement {
         }
     }
 
-    /// Descrizione estesa mostrata nell'ispettore laterale.
-    pub const fn descrizione(self) -> &'static str {
-        match self {
-            Self::SurfaceBackground => "Sfondo principale dell'area di scrittura",
-            Self::SurfaceForeground => "Testo normale e stile predefinito del documento",
-            Self::SurfaceSelection => "Evidenziazione della selezione (supporta trasparenza Alpha)",
-            Self::SurfaceGutterForeground => "Numeri di riga nel margine sinistro (gutter)",
-            Self::SurfaceBorder => "Bordo del pannello editor",
-            Self::Comment => "Commenti LaTeX (% ...)",
-            Self::MathDelimiter => "Delimitatori matematici ($, $$, \\(, \\), \\[, \\])",
-            Self::MathText => "Testo, variabili e simboli in modalità matematica",
-            Self::MathCommand => "Comandi e macro all'interno dell'ambiente matematico",
-            Self::EnvCommand => "Comandi di apertura e chiusura ambiente (\\begin, \\end)",
-            Self::EnvName => "Nome dell'ambiente tra graffe ({equation}, {itemize}...)",
-            Self::StructureCommand => "Comandi strutturali e riferimenti (\\section, \\label, \\cite...)",
-            Self::Command => "Comandi LaTeX generici (\\textbf, \\emph, \\item...)",
-            Self::LineBreak => "Interruzione di riga esplicita (\\\\ e \\\\*)",
-            Self::SpecialChar => "Caratteri speciali e di allineamento (&, ~, #, ^, _, \\$, \\%)",
-            Self::Braces => "Parentesi graffe e quadre ({, }, [, ])",
-        }
-    }
-
     /// Indica se l'elemento supporta gli attributi tipografici Grassetto (B) e Corsivo (I).
     pub const fn supporta_stile_testo(self) -> bool {
         !matches!(
@@ -578,6 +556,22 @@ pub fn id_per_comando(cmd: &Command) -> Option<&'static str> {
     }
 }
 
+/// Restituisce la rappresentazione testuale della scorciatoia attiva associata a `cmd`
+/// nella mappa `map` (es. `Some("Ctrl+O")`), oppure `None` se l'azione non ha scorciatoia.
+pub fn scorciatoia_per_comando(cmd: &Command, map: &KeybindingMap) -> Option<String> {
+    let id = id_per_comando(cmd)?;
+    map.shortcut_for(id).map(|spec| spec.to_string())
+}
+
+/// Formatta un'etichetta aggiungendo tra parentesi la scorciatoia attiva se presente
+/// (es. `"Salva"` + `Command::Save` -> `"Salva (Ctrl+S)"`, oppure `"Salva"` se assente).
+pub fn etichetta_con_scorciatoia(etichetta: &str, cmd: &Command, map: &KeybindingMap) -> String {
+    match scorciatoia_per_comando(cmd, map) {
+        Some(sc) => format!("{etichetta} ({sc})"),
+        None => etichetta.to_string(),
+    }
+}
+
 /// Risolve una pressione tasto nel listener globale dell'applicazione (`Telchar::subscription`).
 ///
 /// Restituisce solo `Command` applicativi (ignorando `ActionDomain::EditorEdit`, che vengono
@@ -635,5 +629,42 @@ pub fn risolvi_per_editor(
             Some(ResolvedAction::Command(cmd)) => EditorKeyOutcome::ExecuteGlobal(cmd),
             _ => EditorKeyOutcome::Passthrough,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn risolve_scorciatoia_dinamica_predefinita_personalizzata_e_rimossa() {
+        let default_map = KeybindingMap::from_overrides(&BTreeMap::new());
+        assert_eq!(
+            scorciatoia_per_comando(&Command::Open, &default_map).as_deref(),
+            Some("Ctrl+O")
+        );
+        assert_eq!(
+            etichetta_con_scorciatoia("Apri", &Command::Open, &default_map),
+            "Apri (Ctrl+O)"
+        );
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "file.open".to_string(),
+            Some(KeyStrokeSpec::new(true, false, true, "O")),
+        );
+        overrides.insert("build.compile".to_string(), None);
+        let custom_map = KeybindingMap::from_overrides(&overrides);
+
+        assert_eq!(
+            etichetta_con_scorciatoia("Apri", &Command::Open, &custom_map),
+            "Apri (Ctrl+Alt+O)"
+        );
+        assert_eq!(scorciatoia_per_comando(&Command::Build, &custom_map), None);
+        assert_eq!(
+            etichetta_con_scorciatoia("Compila", &Command::Build, &custom_map),
+            "Compila"
+        );
     }
 }

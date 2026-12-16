@@ -1,25 +1,30 @@
 use super::stile;
+use super::toolbar::con_tooltip;
 use crate::app::{
     BuildEventMsg, EditorMessage, Message, SchedaInferiore, Telchar, TerminaleMessage,
 };
-use crate::command::Command;
+use crate::command::{self, Command};
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, row, scrollable, text, text_editor,
-    text_input, Column,
+    text_input, tooltip, Column,
 };
 use iced::{Alignment, Background, Color, Element, Fill, Font, Length};
-use telchar_core::Severity;
+use telchar_core::{KeybindingMap, Severity};
 
 fn pulsante_scheda(
     etichetta: String,
+    descrizione_tooltip: &'static str,
     scheda: SchedaInferiore,
     attiva: bool,
+    keybindings: &KeybindingMap,
 ) -> Element<'static, Message> {
-    button(text(etichetta).size(12))
+    let comando = Command::SelectBottomTab(scheda);
+    let testo_tip = command::etichetta_con_scorciatoia(descrizione_tooltip, &comando, keybindings);
+    let btn = button(text(etichetta).size(12))
         .padding([4, 12])
         .style(move |t, s| stile::bottone_voce_menu(t, s, attiva))
-        .on_press(Message::Command(Command::SelectBottomTab(scheda)))
-        .into()
+        .on_press(Message::Command(comando));
+    con_tooltip(btn, testo_tip, tooltip::Position::Top)
 }
 
 fn separatore_orizzontale() -> Element<'static, Message> {
@@ -77,7 +82,7 @@ fn vista_output(app: &Telchar) -> Element<'_, Message> {
     col.into()
 }
 
-fn vista_problemi(app: &Telchar) -> Element<'_, Message> {
+fn vista_problemi<'a>(app: &'a Telchar, keybindings: &KeybindingMap) -> Element<'a, Message> {
     let n_errori = app
         .diagnostics
         .iter()
@@ -93,12 +98,20 @@ fn vista_problemi(app: &Telchar) -> Element<'_, Message> {
         .size(12)
         .color(stile::TESTO_CHIARO);
 
-    let filtro_warning = checkbox(
-        "Mostra warning di sintassi",
-        app.impostazioni.mostra_warning_sintassi,
-    )
-    .on_toggle(|_| Message::Command(Command::ToggleSyntaxWarnings))
-    .text_size(12);
+    let filtro_warning = con_tooltip(
+        checkbox(
+            "Mostra warning di sintassi",
+            app.impostazioni.mostra_warning_sintassi,
+        )
+        .on_toggle(|_| Message::Command(Command::ToggleSyntaxWarnings))
+        .text_size(12),
+        command::etichetta_con_scorciatoia(
+            "Mostra/nascondi warning di sintassi",
+            &Command::ToggleSyntaxWarnings,
+            keybindings,
+        ),
+        tooltip::Position::Top,
+    );
 
     let barra_filtro = row![riepilogo, horizontal_space(), filtro_warning]
         .spacing(12)
@@ -154,7 +167,7 @@ fn vista_problemi(app: &Telchar) -> Element<'_, Message> {
         .into()
 }
 
-fn vista_terminale(app: &Telchar) -> Element<'_, Message> {
+fn vista_terminale<'a>(app: &'a Telchar, keybindings: &KeybindingMap) -> Element<'a, Message> {
     let stato_shell = if app.terminale.attivo {
         text("● Shell attiva")
             .size(12)
@@ -165,17 +178,33 @@ fn vista_terminale(app: &Telchar) -> Element<'_, Message> {
             .color(stile::TESTO_ATTENUATO)
     };
 
-    let btn_avvia = button(text("Avvia").size(12))
-        .padding([3, 10])
-        .style(stile::bottone_barra)
-        .on_press_maybe(
-            (!app.terminale.attivo).then_some(Message::Command(Command::ToggleTerminal)),
-        );
+    let btn_avvia = con_tooltip(
+        button(text("Avvia").size(12))
+            .padding([3, 10])
+            .style(stile::bottone_barra)
+            .on_press_maybe(
+                (!app.terminale.attivo).then_some(Message::Command(Command::ToggleTerminal)),
+            ),
+        command::etichetta_con_scorciatoia(
+            "Avvia terminale integrato",
+            &Command::ToggleTerminal,
+            keybindings,
+        ),
+        tooltip::Position::Top,
+    );
 
-    let btn_riavvia = button(text("Riavvia").size(12))
-        .padding([3, 10])
-        .style(stile::bottone_barra)
-        .on_press(Message::Command(Command::RestartTerminal));
+    let btn_riavvia = con_tooltip(
+        button(text("Riavvia").size(12))
+            .padding([3, 10])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::RestartTerminal)),
+        command::etichetta_con_scorciatoia(
+            "Riavvia terminale integrato",
+            &Command::RestartTerminal,
+            keybindings,
+        ),
+        tooltip::Position::Top,
+    );
 
     let btn_ferma = button(text("Ferma").size(12))
         .padding([3, 10])
@@ -186,10 +215,18 @@ fn vista_terminale(app: &Telchar) -> Element<'_, Message> {
                 .then_some(Message::Command(Command::StopTerminal)),
         );
 
-    let btn_pulisci = button(text("Pulisci").size(12))
-        .padding([3, 10])
-        .style(stile::bottone_barra)
-        .on_press(Message::Command(Command::ClearTerminal));
+    let btn_pulisci = con_tooltip(
+        button(text("Pulisci").size(12))
+            .padding([3, 10])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::ClearTerminal)),
+        command::etichetta_con_scorciatoia(
+            "Pulisci terminale",
+            &Command::ClearTerminal,
+            keybindings,
+        ),
+        tooltip::Position::Top,
+    );
 
     let barra_controlli = row![
         stato_shell,
@@ -237,6 +274,7 @@ fn vista_terminale(app: &Telchar) -> Element<'_, Message> {
 }
 
 pub fn view(app: &Telchar) -> Element<'_, Message> {
+    let kb_map = app.mappa_keybindings();
     let build_interattiva = app.build_stdin_tx.is_some();
 
     let etichetta_problemi = if app.diagnostics.is_empty() {
@@ -254,18 +292,24 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     let mut barra_schede = row![
         pulsante_scheda(
             "Output".to_string(),
+            "Mostra scheda Output",
             SchedaInferiore::Output,
             app.scheda_inferiore == SchedaInferiore::Output,
+            &kb_map,
         ),
         pulsante_scheda(
             etichetta_problemi,
+            "Mostra scheda Problemi",
             SchedaInferiore::Problemi,
             app.scheda_inferiore == SchedaInferiore::Problemi,
+            &kb_map,
         ),
         pulsante_scheda(
             etichetta_terminale,
+            "Mostra scheda Terminale",
             SchedaInferiore::Terminale,
             app.scheda_inferiore == SchedaInferiore::Terminale,
+            &kb_map,
         ),
         horizontal_space(),
     ]
@@ -281,17 +325,23 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         );
     }
 
-    barra_schede = barra_schede.push(
+    barra_schede = barra_schede.push(con_tooltip(
         button(text("✕").size(11))
             .padding([3, 8])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::ToggleBottomPanel)),
-    );
+        command::etichetta_con_scorciatoia(
+            "Chiudi pannello inferiore",
+            &Command::ToggleBottomPanel,
+            &kb_map,
+        ),
+        tooltip::Position::Top,
+    ));
 
     let corpo_scheda = match app.scheda_inferiore {
         SchedaInferiore::Output => vista_output(app),
-        SchedaInferiore::Problemi => vista_problemi(app),
-        SchedaInferiore::Terminale => vista_terminale(app),
+        SchedaInferiore::Problemi => vista_problemi(app, &kb_map),
+        SchedaInferiore::Terminale => vista_terminale(app, &kb_map),
     };
 
     let pannello = column![barra_schede, separatore_orizzontale(), corpo_scheda]

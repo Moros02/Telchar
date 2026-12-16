@@ -1,3 +1,4 @@
+pub mod color_picker;
 pub mod compilazione;
 mod completion;
 mod editor;
@@ -144,6 +145,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
                 app.scheda_inferiore,
                 app.impostazioni.mostra_warning_sintassi,
                 app.mostra_outline,
+                &app.mappa_keybindings(),
             ));
         }
 
@@ -153,6 +155,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
                 app.menu_temi_aperto,
                 &app.impostazioni.available_themes(),
                 &app.impostazioni.editor_theme,
+                &app.mappa_keybindings(),
             ));
         }
 

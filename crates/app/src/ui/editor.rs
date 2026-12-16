@@ -1,6 +1,6 @@
 use super::completion;
 use super::stile;
-use super::toolbar::strato_menu_voci;
+use super::toolbar::strato_menu_comandi;
 use super::{ricerca, schede};
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::command::{self, Command, EditorKeyOutcome};
@@ -170,15 +170,14 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         pila = pila.push(completion::strato(app, stato));
     }
     if let Some(posizione) = app.menu_editor {
-        pila = pila.push(strato_menu_voci(
+        let kb_menu = app.mappa_keybindings();
+        pila = pila.push(strato_menu_comandi(
             posizione,
             vec![
-                ("Vai al PDF", Message::Command(Command::ForwardSearch)),
-                (
-                    "Vai alla definizione",
-                    Message::Command(Command::GoToDefinition),
-                ),
+                ("Vai al PDF", Command::ForwardSearch),
+                ("Vai alla definizione", Command::GoToDefinition),
             ],
+            &kb_menu,
             Message::Editor(EditorMessage::ChiudiMenu),
         ));
     }
@@ -188,7 +187,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     let mut colonna: Column<'_, Message> = Column::new().width(Fill).height(Fill);
     colonna = colonna.push(schede::barra(app));
     if let Some(conflitto) = app.conflitto_attivo() {
-        colonna = colonna.push(schede::banner(conflitto));
+        colonna = colonna.push(schede::banner(conflitto, &app.mappa_keybindings()));
     }
     if app.ricerca.visibile {
         colonna = colonna.push(ricerca::barra(app));

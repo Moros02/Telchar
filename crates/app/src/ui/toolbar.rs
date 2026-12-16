@@ -1,13 +1,13 @@
 use super::finestra::{finestra_flottante, FinestraId};
 use super::stile;
 use crate::app::{AvvisoSovrascritturaTema, Message, SchedaInferiore, Telchar};
-use crate::command::Command;
+use crate::command::{self, Command};
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, mouse_area, pick_list, row, text,
-    Column, Row, Space, Stack,
+    tooltip, Column, Row, Space, Stack,
 };
-use iced::{Alignment, Background, Color, Element, Fill, Length, Padding, Point, Size};
-use telchar_core::{EditorTheme, Engine};
+use iced::{Alignment, Background, Color, Element, Fill, Font, Length, Padding, Point, Size};
+use telchar_core::{EditorTheme, Engine, KeybindingMap};
 
 /// Padding che porta l'angolo in alto a sinistra di un elemento nel punto `p`
 /// (coordinate relative al contenitore). Le coordinate negative si portano a zero.
@@ -18,6 +18,23 @@ pub(super) fn padding_menu(p: Point) -> Padding {
         bottom: 0.0,
         left: p.x.max(0.0),
     }
+}
+
+/// Avvolge un elemento UI in un tooltip uniformemente stilizzato.
+pub(super) fn con_tooltip<'a>(
+    contenuto: impl Into<Element<'a, Message>>,
+    testo: impl Into<String>,
+    posizione: tooltip::Position,
+) -> Element<'a, Message> {
+    tooltip(
+        contenuto,
+        container(text(testo.into()).size(11).color(stile::TESTO_CHIARO))
+            .padding([4, 8])
+            .style(stile::contenitore_tooltip),
+        posizione,
+    )
+    .gap(4)
+    .into()
 }
 
 /// Strato per `Stack` con un menu contestuale a piu' voci nel punto `posizione`.
@@ -44,6 +61,44 @@ pub(super) fn strato_menu_voci<'a>(
     mouse_area(strato).on_press(chiudi).into()
 }
 
+/// Strato per `Stack` con un menu contestuale collegato a `Command`, che mostra
+/// dinamicamente la scorciatoia attiva accanto a ciascuna voce.
+pub(super) fn strato_menu_comandi<'a>(
+    posizione: Point,
+    voci: Vec<(&'a str, Command)>,
+    keybindings: &KeybindingMap,
+    chiudi: Message,
+) -> Element<'a, Message> {
+    let bottoni: Vec<Element<'a, Message>> = voci
+        .into_iter()
+        .map(|(etichetta, cmd)| {
+            let scorciatoia = command::scorciatoia_per_comando(&cmd, keybindings);
+            let mut riga = row![text(etichetta).size(13)].align_y(Alignment::Center);
+            if let Some(sc) = scorciatoia {
+                riga = riga
+                    .push(Space::new(Length::Fixed(18.0), Length::Fixed(1.0)))
+                    .push(
+                        text(sc)
+                            .font(Font::MONOSPACE)
+                            .size(11)
+                            .color(stile::TESTO_ATTENUATO),
+                    );
+            }
+            button(riga)
+                .padding([4, 12])
+                .style(button::text)
+                .on_press(Message::Command(cmd))
+                .into()
+        })
+        .collect();
+    let menu = container(column(bottoni)).style(container::bordered_box);
+    let strato = container(menu)
+        .padding(padding_menu(posizione))
+        .width(Fill)
+        .height(Fill);
+    mouse_area(strato).on_press(chiudi).into()
+}
+
 /// Menu contestuale a voce singola.
 pub(super) fn strato_menu<'a>(
     posizione: Point,
@@ -56,30 +111,59 @@ pub(super) fn strato_menu<'a>(
 
 /// Fascia superiore (`barra_navigazione_comandi`: 30 px, #34454C).
 pub fn barra_navigazione(app: &Telchar) -> Element<'_, Message> {
+    let kb_map = app.mappa_keybindings();
     let testo_stato = if app.modificato {
         format!("{} *", app.stato)
     } else {
         app.stato.clone()
     };
 
-    let contenuto = row![
-        text("Telchar").size(13).color(stile::TESTO_CHIARO),
+    let btn_apri = con_tooltip(
         button(text("Apri").size(12))
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::Open)),
+        command::etichetta_con_scorciatoia("Apri file", &Command::Open, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_salva = con_tooltip(
         button(text("Salva").size(12))
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::Save)),
+        command::etichetta_con_scorciatoia("Salva file", &Command::Save, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_compila = con_tooltip(
         button(text("Compila").size(12))
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::Build)),
+        command::etichetta_con_scorciatoia("Compila documento", &Command::Build, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_outline = con_tooltip(
         button(text("Outline").size(12))
             .padding([2, 8])
             .style(button::text)
             .on_press(Message::Command(Command::ToggleOutline)),
+        command::etichetta_con_scorciatoia(
+            "Mostra/nascondi barra laterale",
+            &Command::ToggleOutline,
+            &kb_map,
+        ),
+        tooltip::Position::Bottom,
+    );
+
+    let contenuto = row![
+        text("Telchar").size(13).color(stile::TESTO_CHIARO),
+        btn_apri,
+        btn_salva,
+        btn_compila,
+        btn_outline,
         button(text("Visualizza").size(12))
             .padding([2, 8])
             .style(button::text)
@@ -108,50 +192,154 @@ pub fn barra_navigazione(app: &Telchar) -> Element<'_, Message> {
 
 /// Seconda fascia (`Pulsanti_rapidi`: 50 px, #34454C).
 pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
+    let kb_map = app.mappa_keybindings();
     let in_corso = app.in_compilazione();
 
-    let btn_compila = if in_corso {
+    let btn_apri = con_tooltip(
+        button(text(command::etichetta_con_scorciatoia("Apri", &Command::Open, &kb_map)).size(13))
+            .padding([6, 12])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::Open)),
+        command::etichetta_con_scorciatoia("Apri un file LaTeX", &Command::Open, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_salva = con_tooltip(
+        button(text(command::etichetta_con_scorciatoia("Salva", &Command::Save, &kb_map)).size(13))
+            .padding([6, 12])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::Save)),
+        command::etichetta_con_scorciatoia(
+            "Salva il documento corrente",
+            &Command::Save,
+            &kb_map,
+        ),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_compila_raw = if in_corso {
         button(text("Compilazione...").size(13))
             .padding([6, 12])
             .style(stile::bottone_barra)
     } else {
-        button(text("Compila (F5)").size(13))
-            .padding([6, 12])
-            .style(stile::bottone_barra)
-            .on_press(Message::Command(Command::Build))
+        button(
+            text(command::etichetta_con_scorciatoia(
+                "Compila",
+                &Command::Build,
+                &kb_map,
+            ))
+            .size(13),
+        )
+        .padding([6, 12])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::Build))
     };
+    let btn_compila = con_tooltip(
+        btn_compila_raw,
+        command::etichetta_con_scorciatoia("Compila il documento", &Command::Build, &kb_map),
+        tooltip::Position::Bottom,
+    );
 
-    let btn_annulla = button(text("Annulla").size(13))
+    let btn_annulla = con_tooltip(
+        button(
+            text(command::etichetta_con_scorciatoia(
+                "Annulla",
+                &Command::CancelBuild,
+                &kb_map,
+            ))
+            .size(13),
+        )
         .padding([6, 12])
         .style(stile::bottone_barra)
-        .on_press_maybe(in_corso.then_some(Message::Command(Command::CancelBuild)));
+        .on_press_maybe(in_corso.then_some(Message::Command(Command::CancelBuild))),
+        command::etichetta_con_scorciatoia(
+            "Annulla la compilazione in corso",
+            &Command::CancelBuild,
+            &kb_map,
+        ),
+        tooltip::Position::Bottom,
+    );
 
-    let btn_vai_al_pdf = button(text("Vai al PDF (Ctrl+J)").size(13))
+    let btn_vai_al_pdf = con_tooltip(
+        button(
+            text(command::etichetta_con_scorciatoia(
+                "Vai al PDF",
+                &Command::ForwardSearch,
+                &kb_map,
+            ))
+            .size(13),
+        )
         .padding([6, 12])
         .style(stile::bottone_barra)
-        .on_press(Message::Command(Command::ForwardSearch));
+        .on_press(Message::Command(Command::ForwardSearch)),
+        command::etichetta_con_scorciatoia(
+            "SyncTeX: vai alla posizione corrispondente nel PDF",
+            &Command::ForwardSearch,
+            &kb_map,
+        ),
+        tooltip::Position::Bottom,
+    );
 
-    let btn_definizione = button(text("Definizione (F12)").size(13))
+    let btn_definizione = con_tooltip(
+        button(
+            text(command::etichetta_con_scorciatoia(
+                "Definizione",
+                &Command::GoToDefinition,
+                &kb_map,
+            ))
+            .size(13),
+        )
         .padding([6, 12])
         .style(stile::bottone_barra)
-        .on_press(Message::Command(Command::GoToDefinition));
+        .on_press(Message::Command(Command::GoToDefinition)),
+        command::etichetta_con_scorciatoia(
+            "Vai alla definizione del simbolo",
+            &Command::GoToDefinition,
+            &kb_map,
+        ),
+        tooltip::Position::Bottom,
+    );
 
-    let btn_cerca = button(text("Cerca (Ctrl+F)").size(13))
+    let btn_cerca = con_tooltip(
+        button(
+            text(command::etichetta_con_scorciatoia(
+                "Cerca",
+                &Command::OpenFind,
+                &kb_map,
+            ))
+            .size(13),
+        )
         .padding([6, 12])
         .style(stile::bottone_barra)
-        .on_press(Message::Command(Command::OpenFind));
+        .on_press(Message::Command(Command::OpenFind)),
+        command::etichetta_con_scorciatoia("Cerca nel documento", &Command::OpenFind, &kb_map),
+        tooltip::Position::Bottom,
+    );
 
-    let btn_outline = button(
-        text(if app.mostra_outline {
-            "Outline: sì"
-        } else {
-            "Outline: no"
-        })
-        .size(13),
-    )
-    .padding([6, 12])
-    .style(stile::bottone_barra)
-    .on_press(Message::Command(Command::ToggleOutline));
+    let base_outline = if app.mostra_outline {
+        "Outline: sì"
+    } else {
+        "Outline: no"
+    };
+    let btn_outline = con_tooltip(
+        button(
+            text(command::etichetta_con_scorciatoia(
+                base_outline,
+                &Command::ToggleOutline,
+                &kb_map,
+            ))
+            .size(13),
+        )
+        .padding([6, 12])
+        .style(stile::bottone_barra)
+        .on_press(Message::Command(Command::ToggleOutline)),
+        command::etichetta_con_scorciatoia(
+            "Mostra/nascondi barra laterale",
+            &Command::ToggleOutline,
+            &kb_map,
+        ),
+        tooltip::Position::Bottom,
+    );
 
     let selettore_profilo = pick_list(
         app.impostazioni.profile_names(),
@@ -166,14 +354,8 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
     .text_size(13);
 
     let contenuto = row![
-        button(text("Apri (Ctrl+O)").size(13))
-            .padding([6, 12])
-            .style(stile::bottone_barra)
-            .on_press(Message::Command(Command::Open)),
-        button(text("Salva (Ctrl+S)").size(13))
-            .padding([6, 12])
-            .style(stile::bottone_barra)
-            .on_press(Message::Command(Command::Save)),
+        btn_apri,
+        btn_salva,
         btn_compila,
         btn_annulla,
         btn_vai_al_pdf,
@@ -196,8 +378,25 @@ pub fn pulsanti_rapidi(app: &Telchar) -> Element<'_, Message> {
         .into()
 }
 
-fn voce_menu_standard<'a>(etichetta: &'a str, comando: Command) -> Element<'a, Message> {
-    let btn = button(text(etichetta).size(12))
+fn voce_menu_standard<'a>(
+    etichetta: &'a str,
+    comando: Command,
+    keybindings: &KeybindingMap,
+) -> Element<'a, Message> {
+    let scorciatoia = command::scorciatoia_per_comando(&comando, keybindings);
+    let mut riga = row![text(etichetta).size(12)]
+        .align_y(Alignment::Center)
+        .width(Fill);
+    if let Some(sc) = scorciatoia {
+        riga = riga.push(horizontal_space()).push(
+            text(sc)
+                .font(Font::MONOSPACE)
+                .size(11)
+                .color(stile::TESTO_ATTENUATO),
+        );
+    }
+
+    let btn = button(riga)
         .padding([6, 12])
         .width(Fill)
         .style(|t, s| stile::bottone_voce_menu(t, s, false))
@@ -205,6 +404,31 @@ fn voce_menu_standard<'a>(etichetta: &'a str, comando: Command) -> Element<'a, M
 
     mouse_area(btn)
         .on_enter(Message::HoverMenuTemi(false))
+        .into()
+}
+
+fn voce_sottomenu_comando(
+    etichetta: &'static str,
+    comando: Command,
+    keybindings: &KeybindingMap,
+) -> Element<'static, Message> {
+    let scorciatoia = command::scorciatoia_per_comando(&comando, keybindings);
+    let mut riga = row![text(etichetta).size(12)]
+        .align_y(Alignment::Center)
+        .width(Fill);
+    if let Some(sc) = scorciatoia {
+        riga = riga.push(horizontal_space()).push(
+            text(sc)
+                .font(Font::MONOSPACE)
+                .size(11)
+                .color(stile::TESTO_ATTENUATO),
+        );
+    }
+    button(riga)
+        .padding([6, 12])
+        .width(Fill)
+        .style(|t, s| stile::bottone_voce_menu(t, s, false))
+        .on_press(Message::Command(comando))
         .into()
 }
 
@@ -223,8 +447,22 @@ fn voce_menu_visualizza(
     etichetta: &'static str,
     attivo: bool,
     comando: Command,
+    keybindings: &KeybindingMap,
 ) -> Element<'static, Message> {
-    button(text(etichetta).size(12))
+    let scorciatoia = command::scorciatoia_per_comando(&comando, keybindings);
+    let mut riga = row![text(etichetta).size(12)]
+        .align_y(Alignment::Center)
+        .width(Fill);
+    if let Some(sc) = scorciatoia {
+        riga = riga.push(horizontal_space()).push(
+            text(sc)
+                .font(Font::MONOSPACE)
+                .size(11)
+                .color(stile::TESTO_ATTENUATO),
+        );
+    }
+
+    button(riga)
         .padding([6, 12])
         .width(Fill)
         .style(move |t, s| stile::bottone_voce_menu(t, s, attivo))
@@ -238,6 +476,7 @@ pub fn menu_visualizza_classico(
     scheda_inferiore: SchedaInferiore,
     mostra_warning_sintassi: bool,
     mostra_outline: bool,
+    keybindings: &KeybindingMap,
 ) -> Element<'static, Message> {
     let scheda_output_attiva =
         pannello_inferiore_aperto && scheda_inferiore == SchedaInferiore::Output;
@@ -250,12 +489,13 @@ pub fn menu_visualizza_classico(
         column![
             voce_menu_visualizza(
                 if pannello_inferiore_aperto {
-                    "✓ Pannello inferiore (Ctrl+Shift+T)"
+                    "✓ Pannello inferiore"
                 } else {
-                    "   Pannello inferiore (Ctrl+Shift+T)"
+                    "   Pannello inferiore"
                 },
                 pannello_inferiore_aperto,
                 Command::ToggleBottomPanel,
+                keybindings,
             ),
             separatore_menu(),
             voce_menu_visualizza(
@@ -266,6 +506,7 @@ pub fn menu_visualizza_classico(
                 },
                 scheda_output_attiva,
                 Command::SelectBottomTab(SchedaInferiore::Output),
+                keybindings,
             ),
             voce_menu_visualizza(
                 if scheda_problemi_attiva {
@@ -275,15 +516,17 @@ pub fn menu_visualizza_classico(
                 },
                 scheda_problemi_attiva,
                 Command::SelectBottomTab(SchedaInferiore::Problemi),
+                keybindings,
             ),
             voce_menu_visualizza(
                 if scheda_terminale_attiva {
-                    "✓ Scheda Terminale (Ctrl+`)"
+                    "✓ Scheda Terminale"
                 } else {
-                    "   Scheda Terminale (Ctrl+`)"
+                    "   Scheda Terminale"
                 },
                 scheda_terminale_attiva,
                 Command::SelectBottomTab(SchedaInferiore::Terminale),
+                keybindings,
             ),
             separatore_menu(),
             voce_menu_visualizza(
@@ -294,6 +537,7 @@ pub fn menu_visualizza_classico(
                 },
                 mostra_warning_sintassi,
                 Command::ToggleSyntaxWarnings,
+                keybindings,
             ),
             separatore_menu(),
             voce_menu_visualizza(
@@ -304,10 +548,11 @@ pub fn menu_visualizza_classico(
                 },
                 mostra_outline,
                 Command::ToggleOutline,
+                keybindings,
             ),
         ]
         .spacing(2)
-        .width(Length::Fixed(275.0)),
+        .width(Length::Fixed(295.0)),
     )
     .padding(4)
     .style(container::bordered_box);
@@ -330,6 +575,7 @@ pub fn menu_opzioni_classico(
     menu_temi_aperto: bool,
     temi: &[EditorTheme],
     tema_attivo_id: &str,
+    keybindings: &KeybindingMap,
 ) -> Element<'static, Message> {
     let riga_temi = row![
         text("Temi").size(12),
@@ -355,35 +601,48 @@ pub fn menu_opzioni_classico(
 
     let tendina_opzioni = container(
         column![
-            voce_menu_standard("Compilazione...", Command::OpenBuildOptions),
-            voce_menu_standard("Scorciatoie da tastiera...", Command::OpenKeybindings),
+            voce_menu_standard("Compilazione...", Command::OpenBuildOptions, keybindings),
+            voce_menu_standard(
+                "Scorciatoie da tastiera...",
+                Command::OpenKeybindings,
+                keybindings
+            ),
             voce_temi,
             separatore_menu(),
             voce_menu_standard(
                 "Modifica comandi prioritari (supersede.tcwl)",
-                Command::EditSupersede
+                Command::EditSupersede,
+                keybindings
             ),
-            voce_menu_standard("Modifica punteggi (scores.tcwl)", Command::EditScores),
-            voce_menu_standard(etichetta_blocco, Command::ToggleLockScores),
+            voce_menu_standard(
+                "Modifica punteggi (scores.tcwl)",
+                Command::EditScores,
+                keybindings
+            ),
+            voce_menu_standard(etichetta_blocco, Command::ToggleLockScores, keybindings),
             voce_menu_standard(
                 "Nuovo dizionario .tcwl (senza pesi)...",
-                Command::NewUserTcwl
+                Command::NewUserTcwl,
+                keybindings
             ),
             voce_menu_standard(
                 "Importa preset utente (sovrascrive)...",
-                Command::ImportUserCwl
+                Command::ImportUserCwl,
+                keybindings
             ),
             voce_menu_standard(
                 "Esporta preset utente (.tcwl)...",
-                Command::ExportUserCwl
+                Command::ExportUserCwl,
+                keybindings
             ),
             voce_menu_standard(
                 "Esporta preset utente (.cwl TeXstudio)...",
-                Command::ExportUserCwlAsCwl
+                Command::ExportUserCwlAsCwl,
+                keybindings
             ),
         ]
         .spacing(2)
-        .width(Length::Fixed(330.0)),
+        .width(Length::Fixed(360.0)),
     )
     .padding(4)
     .style(container::bordered_box);
@@ -395,7 +654,7 @@ pub fn menu_opzioni_classico(
 
     if menu_temi_aperto {
         let mut voci_temi: Column<'static, Message> =
-            Column::new().spacing(2).width(Length::Fixed(220.0));
+            Column::new().spacing(2).width(Length::Fixed(250.0));
 
         for tema in temi {
             let attivo = tema.id == tema_attivo_id;
@@ -412,23 +671,18 @@ pub fn menu_opzioni_classico(
             voci_temi = voci_temi.push(btn);
         }
 
-        let btn_personalizza = button(text("Personalizza temi...").size(12))
-            .padding([6, 12])
-            .width(Fill)
-            .style(|t, s| stile::bottone_voce_menu(t, s, false))
-            .on_press(Message::Command(Command::OpenThemeEditor));
-
-        let btn_importa = button(text("Importa tema...").size(12))
-            .padding([6, 12])
-            .width(Fill)
-            .style(|t, s| stile::bottone_voce_menu(t, s, false))
-            .on_press(Message::Command(Command::ImportTheme));
-
-        let btn_esporta = button(text("Esporta tema attivo...").size(12))
-            .padding([6, 12])
-            .width(Fill)
-            .style(|t, s| stile::bottone_voce_menu(t, s, false))
-            .on_press(Message::Command(Command::ExportActiveTheme));
+        let btn_personalizza = voce_sottomenu_comando(
+            "Personalizza temi...",
+            Command::OpenThemeEditor,
+            keybindings,
+        );
+        let btn_importa =
+            voce_sottomenu_comando("Importa tema...", Command::ImportTheme, keybindings);
+        let btn_esporta = voce_sottomenu_comando(
+            "Esporta tema attivo...",
+            Command::ExportActiveTheme,
+            keybindings,
+        );
 
         voci_temi = voci_temi
             .push(separatore_menu())

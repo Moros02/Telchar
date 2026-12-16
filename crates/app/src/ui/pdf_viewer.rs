@@ -1,12 +1,12 @@
 use super::stile;
-use super::toolbar::strato_menu;
+use super::toolbar::{con_tooltip, strato_menu};
 use crate::app::{id_scroll_pdf, Message, PdfEventMsg, Telchar};
-use crate::command::Command;
+use crate::command::{self, Command};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    button, column, container, horizontal_space, image, mouse_area, row, scrollable, text, Column,
-    Space, Stack,
+    button, column, container, horizontal_space, image, mouse_area, row, scrollable, text,
+    tooltip, Column, Space, Stack,
 };
 use iced::{Alignment, Background, Color, Element, Fill, Length, Padding};
 use telchar_pdf::units::{
@@ -119,6 +119,7 @@ fn contenuto<'a>(app: &'a Telchar, layout: &PageLayout) -> Element<'a, Message> 
 }
 
 pub fn view(app: &Telchar) -> Element<'_, Message> {
+    let kb_map = app.mappa_keybindings();
     let layout = app.pdf_layout.as_ref();
     let ha_pdf = layout.is_some_and(|l| !l.is_empty());
 
@@ -128,54 +129,90 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
         "Pagina - / -".to_string()
     };
 
-    let pulsanti = row![
+    let btn_apri_pdf = con_tooltip(
         button(text("Apri PDF").size(12))
             .padding([3, 8])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::OpenPdf)),
+        command::etichetta_con_scorciatoia("Apri PDF", &Command::OpenPdf, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_prev_page = con_tooltip(
         button(text("<").size(12))
             .padding([3, 8])
             .style(stile::bottone_barra)
             .on_press_maybe(
                 (ha_pdf && app.pagina_corrente > 0)
-                    .then_some(Message::Command(Command::PdfPrevPage))
+                    .then_some(Message::Command(Command::PdfPrevPage)),
             ),
-        text(etichetta_pagina).size(12).color(stile::TESTO_CHIARO),
+        command::etichetta_con_scorciatoia("Pagina precedente", &Command::PdfPrevPage, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_next_page = con_tooltip(
         button(text(">").size(12))
             .padding([3, 8])
             .style(stile::bottone_barra)
             .on_press_maybe(
                 (ha_pdf && app.pagina_corrente + 1 < app.total_pages)
-                    .then_some(Message::Command(Command::PdfNextPage))
+                    .then_some(Message::Command(Command::PdfNextPage)),
             ),
-        horizontal_space(),
+        command::etichetta_con_scorciatoia("Pagina successiva", &Command::PdfNextPage, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_zoom_out = con_tooltip(
         button(text("-").size(12))
             .padding([3, 8])
             .style(stile::bottone_barra)
             .on_press_maybe(ha_pdf.then_some(Message::Command(Command::PdfZoomOut))),
-        text(etichetta_zoom(app.zoom_milli))
-            .size(12)
-            .color(stile::TESTO_CHIARO),
+        command::etichetta_con_scorciatoia("Riduci zoom", &Command::PdfZoomOut, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let btn_zoom_in = con_tooltip(
         button(text("+").size(12))
             .padding([3, 8])
             .style(stile::bottone_barra)
             .on_press_maybe(ha_pdf.then_some(Message::Command(Command::PdfZoomIn))),
+        command::etichetta_con_scorciatoia("Aumenta zoom", &Command::PdfZoomIn, &kb_map),
+        tooltip::Position::Bottom,
+    );
+
+    let pulsanti = row![
+        btn_apri_pdf,
+        btn_prev_page,
+        text(etichetta_pagina).size(12).color(stile::TESTO_CHIARO),
+        btn_next_page,
+        horizontal_space(),
+        btn_zoom_out,
+        text(etichetta_zoom(app.zoom_milli))
+            .size(12)
+            .color(stile::TESTO_CHIARO),
+        btn_zoom_in,
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
     let corpo: Element<'_, Message> = match layout {
         Some(l) if !l.is_empty() => contenuto(app, l),
-        _ => container(
-            text("Nessun PDF: compila il documento con F5 oppure usa Apri PDF.")
-                .size(13)
-                .color(Color::from_rgb(0.20, 0.22, 0.24)),
-        )
-        .width(Fill)
-        .height(Fill)
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .into(),
+        _ => {
+            let testo_vuoto = match command::scorciatoia_per_comando(&Command::Build, &kb_map) {
+                Some(sc) => format!("Nessun PDF: compila il documento con {sc} oppure usa Apri PDF."),
+                None => "Nessun PDF: compila il documento oppure usa Apri PDF.".to_string(),
+            };
+            container(
+                text(testo_vuoto)
+                    .size(13)
+                    .color(Color::from_rgb(0.20, 0.22, 0.24)),
+            )
+            .width(Fill)
+            .height(Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .into()
+        }
     };
 
     // Superficie interna grigia (#A7A7A7)

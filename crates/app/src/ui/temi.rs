@@ -1,8 +1,9 @@
 //! Schermata modale "Opzioni — Personalizzazione Temi":
 //! - Tabella raggruppata per Superfici Editor e Token Sintattici LaTeX (con toggle B / I)
-//! - Ispettore colore con campo esadecimale, slider RGB(A) e palette rapida
+//! - Selettore colore visivo HSV (mappa 2D Saturazione/Luminosità, barra Hue, campo HEX e valori RGB/CMYK/HSV/HSL)
 //! - Anteprima LaTeX dal vivo e salvataggio/esportazione in `.toml`
 
+use super::color_picker;
 use super::finestra::{finestra_flottante, FinestraId};
 use super::stile;
 use crate::app::{
@@ -12,8 +13,8 @@ use crate::app::{
 use crate::command::{Command, ThemeElement};
 use iced::font::{Family, Style, Weight};
 use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, pick_list, row, scrollable, slider,
-    text, text_input, Column, Row, Space, Stack,
+    button, column, container, horizontal_space, mouse_area, pick_list, row, scrollable, text,
+    text_input, Column, Row, Space, Stack,
 };
 use iced::{Alignment, Background, Border, Color, Element, Fill, Font, Length, Size};
 use std::fmt;
@@ -249,42 +250,6 @@ fn riga_tabella_elemento(
     mouse_area(contenitore_riga)
         .on_press(Message::Command(Command::SelectThemeElement(el)))
         .into()
-}
-
-fn riga_slider_canale(
-    etichetta: &'static str,
-    valore: u8,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
-    canale: char,
-) -> Element<'static, Message> {
-    row![
-        container(text(etichetta).size(12).color(stile::TESTO_CHIARO))
-            .width(Length::Fixed(22.0)),
-        slider(0..=255u8, valore, move |v| {
-            let (nr, ng, nb, na) = match canale {
-                'R' => (v, g, b, a),
-                'G' => (r, v, b, a),
-                'B' => (r, g, v, a),
-                _ => (r, g, b, v),
-            };
-            Message::Command(Command::UpdateThemeElementChannel {
-                r: nr,
-                g: ng,
-                b: nb,
-                a: na,
-            })
-        })
-        .width(Fill),
-        container(text(format!("{valore:3}")).size(11).color(stile::TESTO_ATTENUATO))
-            .width(Length::Fixed(30.0)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .width(Fill)
-    .into()
 }
 
 fn anteprima_latex_dal_vivo(bozza: &EditorTheme) -> Element<'static, Message> {
@@ -610,36 +575,16 @@ pub fn view_con_viewport<'a>(
     let sel = state.selezionato;
     let rgba_corrente = colore_rgba_elemento(bozza, sel);
     let rgba_base = colore_rgba_elemento(&state.base, sel);
-    let swatch_corrente = if sel.ha_alpha() {
-        fonde_su_sfondo(rgba_corrente, bozza.surface.background)
-    } else {
-        stile::rgb_to_color(colore_rgb_elemento(bozza, sel))
-    };
     let swatch_base = if sel.ha_alpha() {
         fonde_su_sfondo(rgba_base, state.base.surface.background)
     } else {
         stile::rgb_to_color(colore_rgb_elemento(&state.base, sel))
     };
 
-    let anteprima_confronto = row![
-        column![
-            text("Attuale").size(10).color(stile::TESTO_ATTENUATO),
-            container(Space::new(Length::Fixed(58.0), Length::Fixed(26.0))).style(move |_t| {
-                container::Style {
-                    background: Some(Background::Color(swatch_corrente)),
-                    border: Border {
-                        color: stile::BORDO_SEPARATORE,
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..container::Style::default()
-                }
-            }),
-        ]
-        .spacing(2),
-        column![
-            text("Base").size(10).color(stile::TESTO_ATTENUATO),
-            container(Space::new(Length::Fixed(58.0), Length::Fixed(26.0))).style(move |_t| {
+    let barra_base_e_ripristino = row![
+        row![
+            text("Base:").size(11).color(stile::TESTO_ATTENUATO),
+            container(Space::new(Length::Fixed(28.0), Length::Fixed(16.0))).style(move |_t| {
                 container::Style {
                     background: Some(Background::Color(swatch_base)),
                     border: Border {
@@ -651,89 +596,27 @@ pub fn view_con_viewport<'a>(
                 }
             }),
         ]
-        .spacing(2),
+        .spacing(6)
+        .align_y(Alignment::Center),
         horizontal_space(),
         button(text("Ripristina voce").size(11))
-            .padding([5, 10])
+            .padding([4, 10])
             .style(stile::bottone_barra)
             .on_press(Message::Command(Command::ResetSelectedThemeElement)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::End)
-    .width(Fill);
-
-    let hex_valido = state.hex_valido;
-    let riga_hex = row![
-        text("Hex:").size(12).color(stile::TESTO_CHIARO),
-        text_input(
-            if sel.ha_alpha() {
-                "#RRGGBBAA"
-            } else {
-                "#RRGGBB"
-            },
-            &state.hex_input
-        )
-        .on_input(|s| Message::Command(Command::UpdateThemeElementHex(s)))
-        .size(12)
-        .padding([4, 8])
-        .width(Length::Fixed(112.0)),
-        text(if hex_valido {
-            ""
-        } else {
-            "Formato non valido"
-        })
-        .size(11)
-        .color(Color::from_rgb8(242, 128, 128)),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let mut sliders_col = column![
-        riga_slider_canale(
-            "R",
-            rgba_corrente.r,
-            rgba_corrente.r,
-            rgba_corrente.g,
-            rgba_corrente.b,
-            rgba_corrente.a,
-            'R',
-        ),
-        riga_slider_canale(
-            "G",
-            rgba_corrente.g,
-            rgba_corrente.r,
-            rgba_corrente.g,
-            rgba_corrente.b,
-            rgba_corrente.a,
-            'G',
-        ),
-        riga_slider_canale(
-            "B",
-            rgba_corrente.b,
-            rgba_corrente.r,
-            rgba_corrente.g,
-            rgba_corrente.b,
-            rgba_corrente.a,
-            'B',
-        ),
-    ]
-    .spacing(4)
-    .width(Fill);
+    let selettore_visivo = color_picker::view(
+        sel,
+        rgba_corrente,
+        sel.ha_alpha(),
+        &state.hex_input,
+        state.hex_valido,
+    );
 
-    if sel.ha_alpha() {
-        sliders_col = sliders_col.push(riga_slider_canale(
-            "A",
-            rgba_corrente.a,
-            rgba_corrente.r,
-            rgba_corrente.g,
-            rgba_corrente.b,
-            rgba_corrente.a,
-            'A',
-        ));
-    }
-
-    // Palette rapida a 2 righe da 8 colori
+    // Palette rapida a 2 righe da 8 colori (allineata alla larghezza `304 px` del color picker)
     let mut righe_palette: Column<'static, Message> = Column::new().spacing(4).width(Fill);
     for chunk in PALETTE_RAPIDA.chunks(8) {
         let mut r_swatches: Row<'static, Message> = Row::new().spacing(4);
@@ -741,7 +624,7 @@ pub fn view_con_viewport<'a>(
             let rgb = RgbColor::from_hex_u32(hex);
             let col = stile::rgb_to_color(rgb);
             let a_preservato = rgba_corrente.a;
-            let swatch_btn = button(Space::new(Length::Fixed(24.0), Length::Fixed(18.0)))
+            let swatch_btn = button(Space::new(Length::Fixed(34.5), Length::Fixed(18.0)))
                 .padding(0)
                 .style(move |_t, _s| button::Style {
                     background: Some(Background::Color(col)),
@@ -767,15 +650,8 @@ pub fn view_con_viewport<'a>(
         column![
             container(
                 column![
-                    text(sel.identificatore())
-                        .size(13)
-                        .color(stile::TESTO_CHIARO),
-                    text(sel.descrizione())
-                        .size(11)
-                        .color(stile::TESTO_ATTENUATO),
-                    anteprima_confronto,
-                    riga_hex,
-                    sliders_col,
+                    barra_base_e_ripristino,
+                    selettore_visivo,
                     text("Tavolozza rapida:")
                         .size(11)
                         .color(stile::TESTO_ATTENUATO),
@@ -804,7 +680,7 @@ pub fn view_con_viewport<'a>(
         .padding([0, 4])
         .width(Fill),
     )
-    .width(Length::Fixed(315.0))
+    .width(Length::Fixed(332.0))
     .height(Fill);
 
     let corpo = row![pannello_tabella, pannello_ispettore]

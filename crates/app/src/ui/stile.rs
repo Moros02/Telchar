@@ -312,6 +312,24 @@ pub fn barra_ricerca(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Contenitore per tooltip con scorciatoia dinamica.
+pub fn contenitore_tooltip(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(34, 44, 50))),
+        border: Border {
+            color: BORDO_SEPARATORE,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        text_color: Some(TESTO_CHIARO),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 6.0,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

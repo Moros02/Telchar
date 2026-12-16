@@ -1,10 +1,12 @@
 //! Barra Find & Replace (case-sensitive) sopra l'editor.
 
 use super::stile;
+use super::toolbar::con_tooltip;
 use crate::app::{EditorMessage, Message, Telchar};
-use crate::command::Command;
-use iced::widget::{button, column, container, horizontal_space, row, text, text_input};
+use crate::command::{self, Command};
+use iced::widget::{button, column, container, horizontal_space, row, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill};
+use telchar_core::KeybindingMap;
 
 pub fn id_cerca() -> text_input::Id {
     text_input::Id::new("cerca")
@@ -18,8 +20,23 @@ fn bottone(etichetta: &'static str, comando: Command) -> Element<'static, Messag
         .into()
 }
 
+fn bottone_con_tooltip(
+    etichetta: &'static str,
+    descrizione_tooltip: &'static str,
+    comando: Command,
+    keybindings: &KeybindingMap,
+) -> Element<'static, Message> {
+    let testo_tip = command::etichetta_con_scorciatoia(descrizione_tooltip, &comando, keybindings);
+    con_tooltip(
+        bottone(etichetta, comando),
+        testo_tip,
+        tooltip::Position::Bottom,
+    )
+}
+
 pub fn barra(app: &Telchar) -> Element<'_, Message> {
     let r = &app.ricerca;
+    let kb_map = app.mappa_keybindings();
 
     let conteggio = match (&r.messaggio, r.query.is_empty()) {
         (Some(m), _) => m.clone(),
@@ -39,13 +56,13 @@ pub fn barra(app: &Telchar) -> Element<'_, Message> {
             .size(13)
             .padding(4)
             .width(260),
-        bottone("Prec.", Command::FindPrev),
-        bottone("Succ.", Command::FindNext),
+        bottone_con_tooltip("Prec.", "Risultato precedente", Command::FindPrev, &kb_map),
+        bottone_con_tooltip("Succ.", "Risultato successivo", Command::FindNext, &kb_map),
         text(conteggio)
             .size(12)
             .color(stile::TESTO_ATTENUATO),
         horizontal_space(),
-        bottone("Chiudi", Command::CloseFind),
+        bottone_con_tooltip("Chiudi", "Chiudi barra di ricerca", Command::CloseFind, &kb_map),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
