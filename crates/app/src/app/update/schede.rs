@@ -139,6 +139,49 @@ impl Telchar {
         )
     }
 
+        /// Crea un nuovo documento dal template predefinito in una nuova scheda attiva.
+    pub(crate) fn nuovo_file(&mut self) -> Task<Message> {
+        self.lsp_flush();
+
+        let scroll_y = self
+            .editor_viewport
+            .as_ref()
+            .map(|vp| vp.absolute_offset().y)
+            .unwrap_or(0.0);
+
+        let mut parcheggiata = Scheda::segnaposto();
+        parcheggiata.path = self.file_corrente.take();
+        std::mem::swap(&mut parcheggiata.contenuto, &mut self.contenuto);
+        std::mem::swap(&mut parcheggiata.syntax, &mut self.syntax);
+        parcheggiata.modificato = std::mem::replace(&mut self.modificato, false);
+        parcheggiata.scroll_y = scroll_y;
+        self.schede[self.scheda_attiva] = parcheggiata;
+
+        self.schede.push(Scheda::segnaposto());
+        self.scheda_attiva = self.schede.len() - 1;
+
+        self.contenuto = text_editor::Content::with_text(&self.template);
+        crate::editor::sintassi::aggiorna_albero_intero(&mut self.syntax, &self.contenuto);
+
+        self.chiusura_pendente = None;
+        self.menu_editor = None;
+        self.chiudi_completamento();
+        self.ricerca_aggiorna();
+        self.stato = "Nuovo documento".to_string();
+
+        self.lsp_sincronizza_attiva();
+
+        Task::batch([
+            iced::widget::scrollable::scroll_to(
+                crate::app::id_scroll_editor(),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+            ),
+            iced::widget::focus_next(),
+        ])
+    }
+
+
+
     /// Chiude la scheda `i`. Con modifiche non salvate serve una seconda richiesta (nessun dialogo
     /// modale): la prima mostra un avviso nella barra di stato.
     pub(crate) fn chiudi_scheda(&mut self, i: usize) -> Task<Message> {

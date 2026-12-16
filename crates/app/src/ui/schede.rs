@@ -40,6 +40,17 @@ pub fn barra(app: &Telchar) -> Element<'_, Message> {
         );
     }
 
+    let tip_nuovo =command::etichetta_con_scorciatoia("Nuovo file", &Command::NewFile, &kb_map);
+    let btn_nuovo = con_tooltip(
+        button(text("+").size(12))
+            .padding([3, 8])
+            .style(stile::bottone_barra)
+            .on_press(Message::Command(Command::NewFile)),
+        tip_nuovo,
+        tooltip::Position::Bottom,
+    );
+    schede = schede.push(btn_nuovo);
+
     container(
         scrollable(schede).direction(Direction::Horizontal(
             Scrollbar::new().width(3.0).scroller_width(3.0),

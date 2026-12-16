@@ -1243,6 +1243,7 @@ impl Telchar {
 
     fn update_command(&mut self, comando: Command) -> Task<Message> {
         match comando {
+            Command::NewFile => self.nuovo_file(),
             Command::Open => self.apri_file(),
             Command::OpenPdf => self.apri_pdf(),
             Command::Save => self.salva_file(),

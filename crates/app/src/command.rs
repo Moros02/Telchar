@@ -132,6 +132,7 @@ impl ThemeElement {
 #[non_exhaustive]
 #[allow(dead_code)]
 pub enum Command {
+    NewFile,
     Open,
     /// Apre un PDF già compilato (dialogo di selezione).
     OpenPdf,
@@ -416,6 +417,7 @@ pub fn da_evento_tastiera(key: &Key, modifiers: Modifiers) -> Option<KeyStrokeSp
 pub fn azione_per_id(id: &str) -> Option<ResolvedAction> {
     match id {
         // File
+        "file.new" => Some(ResolvedAction::Command(Command::NewFile)),
         "file.open" => Some(ResolvedAction::Command(Command::Open)),
         "file.save" => Some(ResolvedAction::Command(Command::Save)),
         "file.save_as" => Some(ResolvedAction::Command(Command::SaveAs)),
@@ -501,6 +503,7 @@ pub fn azione_per_id(id: &str) -> Option<ResolvedAction> {
 /// Restituisce l'ID del catalogo keybindings corrispondente a un `Command` applicativo (se presente).
 pub fn id_per_comando(cmd: &Command) -> Option<&'static str> {
     match cmd {
+        Command::NewFile => Some("file.new"),
         Command::Open => Some("file.open"),
         Command::Save => Some("file.save"),
         Command::SaveAs => Some("file.save_as"),
