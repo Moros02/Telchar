@@ -5,7 +5,7 @@ use super::{ricerca, schede};
 use crate::app::{id_scroll_editor, EditorMessage, Message, Telchar};
 use crate::command::{self, Command, EditorKeyOutcome};
 use crate::editor::metriche;
-use crate::editor::sintassi::LatexHighlighter;
+use crate::editor::sintassi::{self, LatexHighlighter};
 use iced::keyboard::{key::Named, Key};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
@@ -102,6 +102,7 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
     let completamento_aperto = app.completamento.is_some();
     let modale_keybindings_aperta = app.finestra_keybindings.is_some();
     let tema_editor = app.tema_editor();
+    let revisione_hl = sintassi::revisione_highlight();
 
     let editor_con_gutter = responsive(move |size| {
         let n_righe = app.contenuto.line_count().max(1);
@@ -140,7 +141,10 @@ pub fn view(app: &Telchar) -> Element<'_, Message> {
             .padding(metriche::PADDING_EDITOR)
             .wrapping(Wrapping::WordOrGlyph)
             .style(move |t, s| stile::stile_text_editor(t, s, &tema_stile))
-            .highlight_with::<LatexHighlighter>(tema_highlight, |span, _theme| span.to_format());
+            .highlight_with::<LatexHighlighter>(
+                (tema_highlight, revisione_hl),
+                |span, _theme| span.to_format(),
+            );
 
         let contenuto: Element<'_, Message> = scrollable(
             row![gutter, editor].spacing(metriche::SPAZIO_GUTTER),

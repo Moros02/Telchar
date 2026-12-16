@@ -4,9 +4,25 @@ use iced::font::{Family, Style, Weight};
 use iced::widget::text_editor::{self, Action, Edit};
 use iced::{Color, Font};
 use std::ops::{Deref, Range};
+use std::sync::atomic::{AtomicU64, Ordering};
 use telchar_core::EditorTheme;
 use telchar_syntax::highlight::{tokenize_line, HighlightLineState};
 use telchar_syntax::{SyntaxTree, TextEdit, TextPosition};
+
+/// Contatore monotono incrementato quando una modifica multi-riga (es. `Edit::Paste` con `\n`
+/// nell'autocompletamento di `\begin{...}` o incolla da appunti) aggira `change_line` sulla
+/// riga iniziale in `iced::widget::TextEditor`.
+static REVISIONE_HIGHLIGHT: AtomicU64 = AtomicU64::new(0);
+
+/// Restituisce la revisione corrente dell'evidenziazione sintattica.
+pub(crate) fn revisione_highlight() -> u64 {
+    REVISIONE_HIGHLIGHT.load(Ordering::Relaxed)
+}
+
+/// Forza la ri-tokenizzazione completa dall'inizio del documento al prossimo frame.
+pub(crate) fn invalida_highlight() {
+    REVISIONE_HIGHLIGHT.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Span evidenziato passato a `iced::widget::TextEditor`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,30 +59,34 @@ impl HighlightSpan {
     }
 }
 
-/// Evidenziatore sintattico LaTeX pilotato dall'[`EditorTheme`] attivo.
+/// Evidenziatore sintattico LaTeX pilotato dall'[`EditorTheme`] attivo e dalla revisione
+/// delle modifiche multi-riga.
 #[derive(Debug)]
 pub struct LatexHighlighter {
     theme: EditorTheme,
+    revision: u64,
     current_line: usize,
     line_states: Vec<HighlightLineState>,
 }
 
 impl Highlighter for LatexHighlighter {
-    type Settings = EditorTheme;
+    type Settings = (EditorTheme, u64);
     type Highlight = HighlightSpan;
     type Iterator<'a> = std::vec::IntoIter<(Range<usize>, Self::Highlight)>;
 
     fn new(settings: &Self::Settings) -> Self {
         Self {
-            theme: settings.clone(),
+            theme: settings.0.clone(),
+            revision: settings.1,
             current_line: 0,
             line_states: Vec::new(),
         }
     }
 
     fn update(&mut self, new_settings: &Self::Settings) {
-        if &self.theme != new_settings {
-            self.theme = new_settings.clone();
+        if self.theme != new_settings.0 || self.revision != new_settings.1 {
+            self.theme = new_settings.0.clone();
+            self.revision = new_settings.1;
             self.current_line = 0;
             self.line_states.clear();
         }
@@ -76,7 +96,11 @@ impl Highlighter for LatexHighlighter {
         if line < self.line_states.len() {
             self.line_states.truncate(line);
         }
-        self.current_line = line;
+        // Non avanzare mai oltre le righe gia' tokenizzate: se una modifica precedente nello
+        // stesso ciclo ha invalidato una riga precedente (es. Backspace sulla riga 0 seguito
+        // da Paste multi-riga che termina alla riga 2), `current_line` resta sulla prima riga
+        // non ancora ricalcolata.
+        self.current_line = self.line_states.len();
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
@@ -162,12 +186,20 @@ pub(crate) fn esegui_azione_con_sintassi(
         return;
     }
 
+    let e_paste_multiriga = matches!(&action, Action::Edit(Edit::Paste(testo)) if testo.contains('\n'));
     let e_edit_puntuale = matches!(
         action,
         Action::Edit(
             Edit::Insert(_) | Edit::Paste(_) | Edit::Enter | Edit::Backspace | Edit::Delete
         )
     );
+
+    if e_paste_multiriga || !e_edit_puntuale {
+        // In `iced::widget::TextEditor`, un `Edit::Paste` contenente `\n` notifica `change_line`
+        // solo sulla riga finale del blocco incollato, lasciando la riga iniziale con gli
+        // attributi precedenti. Incrementare la revisione forza la ri-tokenizzazione completa.
+        invalida_highlight();
+    }
 
     if !e_edit_puntuale {
         contenuto.perform(action);
@@ -305,5 +337,60 @@ fn byte_to_pos(lunghezze: &[usize], target_byte: usize) -> TextPosition {
     TextPosition {
         row: lunghezze.len().saturating_sub(1),
         column: lunghezze.last().copied().unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use telchar_syntax::highlight::SyntaxTokenKind;
+
+    #[test]
+    fn highlighter_mantiene_colore_env_name_dopo_inserimento_multiriga() {
+        let tema = EditorTheme::default_theme();
+        let colore_atteso_env_name = stile::colore_token(&tema, SyntaxTokenKind::EnvName);
+        let colore_atteso_env_cmd = stile::colore_token(&tema, SyntaxTokenKind::EnvCommand);
+        let colore_atteso_math = stile::colore_token(&tema, SyntaxTokenKind::MathText);
+
+        let mut hl = LatexHighlighter::new(&(tema.clone(), 0));
+        let _ = hl.highlight_line(r"\begin{eq}");
+
+        // Simula Backspace sulla riga 0 seguito da Paste multi-riga che termina alla riga 2.
+        hl.change_line(0);
+        hl.change_line(2);
+        assert_eq!(hl.current_line(), 0);
+
+        let spans_riga_0: Vec<_> = hl.highlight_line(r"\begin{equation}").collect();
+        let spans_riga_1: Vec<_> = hl.highlight_line("  x = y").collect();
+        let spans_riga_2: Vec<_> = hl.highlight_line(r"\end{equation}").collect();
+
+        assert_eq!(spans_riga_0[0].0, 0..6);
+        assert_eq!(spans_riga_0[0].1.color, colore_atteso_env_cmd);
+        assert_eq!(spans_riga_0[2].0, 7..15);
+        assert_eq!(spans_riga_0[2].1.color, colore_atteso_env_name);
+
+        assert_eq!(spans_riga_1[0].1.color, colore_atteso_math);
+
+        assert_eq!(spans_riga_2[0].0, 0..4);
+        assert_eq!(spans_riga_2[0].1.color, colore_atteso_env_cmd);
+        assert_eq!(spans_riga_2[2].0, 5..13);
+        assert_eq!(spans_riga_2[2].1.color, colore_atteso_env_name);
+    }
+
+    #[test]
+    fn paste_multiriga_incrementa_revisione_highlight() {
+        let mut syntax = SyntaxTree::new().unwrap();
+        let mut contenuto = text_editor::Content::with_text(r"\begin{");
+        contenuto.perform(Action::Move(text_editor::Motion::End));
+
+        let rev_prima = revisione_highlight();
+        esegui_azione_con_sintassi(
+            &mut syntax,
+            &mut contenuto,
+            Action::Edit(Edit::Paste(Arc::new("equation}\n\n\\end{equation}".into()))),
+        );
+        let rev_dopo = revisione_highlight();
+        assert!(rev_dopo > rev_prima);
     }
 }

@@ -311,3 +311,20 @@ pub fn barra_ricerca(_theme: &Theme) -> container::Style {
         ..container::Style::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_name_usa_colore_e_stile_dedicati_in_tutti_i_temi_builtin() {
+        for tema in EditorTheme::builtin_themes() {
+            let colore = colore_token(&tema, SyntaxTokenKind::EnvName);
+            assert_eq!(colore, rgb_to_color(tema.syntax.env_name));
+            assert_ne!(colore, colore_token(&tema, SyntaxTokenKind::Comment));
+
+            let flags = stile_token(&tema, SyntaxTokenKind::EnvName);
+            assert_eq!(flags, tema.syntax_styles.env_name);
+        }
+    }
+}

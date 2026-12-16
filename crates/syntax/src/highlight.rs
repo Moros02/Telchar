@@ -281,7 +281,9 @@ pub fn tokenize_line(line: &str, state: &mut HighlightLineState) -> Vec<TokenSpa
                             push_span(&mut out, ws_start, i, ws_kind);
                         }
 
-                        // Argomento `{nome_ambiente}` (anche incompleto durante la digitazione)
+                        // Argomento `{nome_ambiente}` (anche incompleto durante la digitazione):
+                        // il nome dell'ambiente mantiene sempre `EnvName`, indipendentemente
+                        // dallo stato matematico attivo o dall'aggiornamento di `math_env_depth`.
                         if i < len && b[i] == b'{' {
                             push_span(&mut out, i, i + 1, SyntaxTokenKind::Braces);
                             i += 1;
@@ -295,9 +297,8 @@ pub fn tokenize_line(line: &str, state: &mut HighlightLineState) -> Vec<TokenSpa
                             if i < len && b[i] == b'}' {
                                 push_span(&mut out, i, i + 1, SyntaxTokenKind::Braces);
                                 i += 1;
-                                if !env_name.trim().is_empty()
-                                    && is_math_environment(env_name.trim())
-                                {
+                                let trimmed_env = env_name.trim();
+                                if !trimmed_env.is_empty() && is_math_environment(trimmed_env) {
                                     if is_begin {
                                         state.math_env_depth += 1;
                                     } else {
@@ -372,7 +373,10 @@ pub fn tokenize_line(line: &str, state: &mut HighlightLineState) -> Vec<TokenSpa
 mod tests {
     use super::*;
 
-    fn tokenizza_testo<'a>(line: &'a str, state: &mut HighlightLineState) -> Vec<(&'a str, SyntaxTokenKind)> {
+    fn tokenizza_testo<'a>(
+        line: &'a str,
+        state: &mut HighlightLineState,
+    ) -> Vec<(&'a str, SyntaxTokenKind)> {
         tokenize_line(line, state)
             .into_iter()
             .map(|s| (&line[s.range], s.kind))
@@ -416,6 +420,58 @@ mod tests {
             ]
         );
         assert!(!st.is_math());
+    }
+
+    #[test]
+    fn evidenzia_ambiente_matematico_asterisco_e_singola_riga() {
+        let mut st = HighlightLineState::default();
+        let tok = tokenizza_testo(r"\begin{equation*}E = mc^2\end{equation*}", &mut st);
+        assert_eq!(
+            tok,
+            vec![
+                (r"\begin", SyntaxTokenKind::EnvCommand),
+                ("{", SyntaxTokenKind::Braces),
+                ("equation*", SyntaxTokenKind::EnvName),
+                ("}", SyntaxTokenKind::Braces),
+                ("E = mc", SyntaxTokenKind::MathText),
+                ("^", SyntaxTokenKind::SpecialChar),
+                ("2", SyntaxTokenKind::MathText),
+                (r"\end", SyntaxTokenKind::EnvCommand),
+                ("{", SyntaxTokenKind::Braces),
+                ("equation*", SyntaxTokenKind::EnvName),
+                ("}", SyntaxTokenKind::Braces),
+            ]
+        );
+        assert!(!st.is_math());
+    }
+
+    #[test]
+    fn evidenzia_begin_durante_autocompletamento() {
+        let mut st_parziale = HighlightLineState::default();
+        let parziale = tokenizza_testo(r"\begin{eq}", &mut st_parziale);
+        assert_eq!(
+            parziale,
+            vec![
+                (r"\begin", SyntaxTokenKind::EnvCommand),
+                ("{", SyntaxTokenKind::Braces),
+                ("eq", SyntaxTokenKind::EnvName),
+                ("}", SyntaxTokenKind::Braces),
+            ]
+        );
+        assert!(!st_parziale.is_math());
+
+        let mut st_completo = HighlightLineState::default();
+        let completo = tokenizza_testo(r"\begin{equation}", &mut st_completo);
+        assert_eq!(
+            completo,
+            vec![
+                (r"\begin", SyntaxTokenKind::EnvCommand),
+                ("{", SyntaxTokenKind::Braces),
+                ("equation", SyntaxTokenKind::EnvName),
+                ("}", SyntaxTokenKind::Braces),
+            ]
+        );
+        assert!(st_completo.is_math());
     }
 
     #[test]
