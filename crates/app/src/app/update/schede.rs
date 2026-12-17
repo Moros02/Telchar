@@ -12,6 +12,37 @@ use iced::Task;
 use std::path::{Path, PathBuf};
 use telchar_core::{normalize_path, risolvi_radice, BuildArtifacts, Project, SourceLocation};
 
+/// Normalizza fine riga (`\r\n`/`\r` -> `\n`), eventuale BOM UTF-8 iniziale e spazi finali
+/// per confrontare in modo affidabile il testo di `text_editor::Content` con `self.template`.
+fn normalizza_testo_confronto(testo: &str) -> String {
+    testo
+        .strip_prefix('\u{feff}')
+        .unwrap_or(testo)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_end()
+        .to_string()
+}
+
+/// Vero se il buffer senza nome e' vuoto (solo spazi) oppure coincide con `template`
+/// a meno di differenze di fine riga, BOM iniziale o spazi finali.
+fn testo_riutilizzabile(testo_attivo: &str, template: &str) -> bool {
+    testo_attivo.trim().is_empty()
+        || normalizza_testo_confronto(testo_attivo) == normalizza_testo_confronto(template)
+}
+
+/// Predicato puro: vero se esiste un'unica scheda senza percorso su disco e sostituibile
+/// senza perdere modifiche dell'utente. `testo_attivo` e' valutato solo quando necessario.
+fn scheda_iniziale_sostituibile(
+    n_schede: usize,
+    ha_path: bool,
+    modificato: bool,
+    testo_attivo: impl FnOnce() -> String,
+    template: &str,
+) -> bool {
+    n_schede == 1 && !ha_path && (!modificato || testo_riutilizzabile(&testo_attivo(), template))
+}
+
 impl Telchar {
     // ------------------------------------------------------------------ interrogazioni
 
@@ -81,8 +112,19 @@ impl Telchar {
     fn attiva_riutilizzabile(&self) -> bool {
         self.file_corrente.is_none()
             && (!self.modificato
-                || self.contenuto.text().trim_end() == self.template.trim_end()
-                || self.contenuto.text().trim().is_empty())
+                || testo_riutilizzabile(&self.contenuto.text(), &self.template))
+    }
+
+    /// Vero se l'unica scheda aperta e' senza nome e puo' essere sostituita senza perdere modifiche
+    /// dell'utente (non modificata, vuota oppure ancora identica al template a meno di fine riga/BOM).
+    pub(crate) fn e_scheda_iniziale_sostituibile(&self) -> bool {
+        scheda_iniziale_sostituibile(
+            self.schede.len(),
+            self.file_corrente.is_some(),
+            self.modificato,
+            || self.contenuto.text(),
+            &self.template,
+        )
     }
 
     pub(crate) fn conflitto_attivo(&self) -> Option<&crate::app::Conflitto> {
@@ -297,6 +339,40 @@ impl Telchar {
         )
     }
 
+    /// Apre un file tramite `apri_in_scheda` e garantisce che un'eventuale unica scheda iniziale
+    /// senza nome e non modificata (o rimasta sul template) non resti aperta accanto al documento.
+    pub(crate) fn apri_in_scheda_sostituendo_vuota(
+        &mut self,
+        path: PathBuf,
+        testo: String,
+    ) -> Task<Message> {
+        let era_iniziale_sostituibile = self.e_scheda_iniziale_sostituibile();
+        let task_apertura = self.apri_in_scheda(path, testo);
+
+        if era_iniziale_sostituibile && self.schede.len() == 2 {
+            if let Some(idx_vuota) = self
+                .schede
+                .iter()
+                .enumerate()
+                .find(|(i, s)| {
+                    *i != self.scheda_attiva
+                        && s.path.is_none()
+                        && (!s.modificato
+                            || testo_riutilizzabile(&s.contenuto.text(), &self.template))
+                })
+                .map(|(i, _)| i)
+            {
+                // Evita la richiesta di doppia conferma se la scheda iniziale era marcata
+                // come modificata (es. da `reset_schede`) ma ancora identica al template.
+                self.schede[idx_vuota].modificato = false;
+                let task_chiusura = self.chiudi_scheda(idx_vuota);
+                return Task::batch([task_apertura, task_chiusura]);
+            }
+        }
+
+        task_apertura
+    }
+
     /// Un file e' stato letto (dialogo, pannello, salto a un sorgente): lo si apre in una scheda.
     /// - gia' aperto: si attiva;
     /// - stessa radice del progetto (o nessun progetto): nuova scheda;
@@ -343,6 +419,7 @@ impl Telchar {
             self.undo_history.clear();
             self.file_corrente = Some(path.clone());
             self.modificato = false;
+            self.chiusura_pendente = None;
             // Il documento senza nome presso il server non serve piu'.
             self.lsp_chiudi_path(&super::lsp::percorso_senza_titolo());
             self.chiudi_menu();
@@ -401,5 +478,74 @@ impl Telchar {
         Task::perform(elenca_sorgenti(p.dir().to_path_buf()), |v| {
             Message::Io(IoMessage::ElencoProgetto(v))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn testo_riutilizzabile_normalizza_fine_riga_e_bom() {
+        assert!(testo_riutilizzabile("", "\\documentclass{article}"));
+        assert!(testo_riutilizzabile(" \n\t ", "\\documentclass{article}"));
+        assert!(testo_riutilizzabile(
+            "\\documentclass{article}\n\\begin{document}\n\\end{document}\n",
+            "\\documentclass{article}\r\n\\begin{document}\r\n\\end{document}\r\n"
+        ));
+        assert!(testo_riutilizzabile(
+            "\\documentclass{article}\n",
+            "\u{feff}\\documentclass{article}\r\n   "
+        ));
+        assert!(!testo_riutilizzabile(
+            "\\documentclass{article}\nCiao\n",
+            "\\documentclass{article}\r\n"
+        ));
+    }
+
+    #[test]
+    fn scheda_iniziale_sostituibile_rispetta_stato_e_numero_schede() {
+        assert!(scheda_iniziale_sostituibile(
+            1,
+            false,
+            false,
+            || "testo non vuoto".to_string(),
+            "template"
+        ));
+        assert!(scheda_iniziale_sostituibile(
+            1,
+            false,
+            true,
+            || "a\nb\n".to_string(),
+            "a\r\nb\r\n"
+        ));
+        assert!(scheda_iniziale_sostituibile(
+            1,
+            false,
+            true,
+            || "   \n".to_string(),
+            "template"
+        ));
+        assert!(!scheda_iniziale_sostituibile(
+            1,
+            false,
+            true,
+            || "a\nb\nmodifica".to_string(),
+            "a\r\nb\r\n"
+        ));
+        assert!(!scheda_iniziale_sostituibile(
+            1,
+            true,
+            false,
+            || String::new(),
+            "template"
+        ));
+        assert!(!scheda_iniziale_sostituibile(
+            2,
+            false,
+            false,
+            || String::new(),
+            "template"
+        ));
     }
 }

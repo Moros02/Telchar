@@ -108,7 +108,9 @@ impl Telchar {
 
     pub(crate) fn update_io(&mut self, messaggio: IoMessage) -> Task<Message> {
         match messaggio {
-            IoMessage::FileAperto(Ok((path, testo))) => self.apri_in_scheda(path, testo),
+            IoMessage::FileAperto(Ok((path, testo))) => {
+                self.apri_in_scheda_sostituendo_vuota(path, testo)
+            }
             IoMessage::FileAperto(Err(IoError::Annullato)) => {
                 self.riga_pendente = None;
                 Task::none()
